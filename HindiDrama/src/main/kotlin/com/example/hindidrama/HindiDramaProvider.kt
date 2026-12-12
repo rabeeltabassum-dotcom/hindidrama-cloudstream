@@ -1,67 +1,110 @@
 package com.example.hindidrama
 
-import com.lagradost.cloudstream3.*
-import com.lagradost.cloudstream3.utils.*
-import org.jsoup.nodes.Element
+import com.lagradost.cloudstream3.Episode
+import com.lagradost.cloudstream3.HomePageList
+import com.lagradost.cloudstream3.HomePageResponse
+import com.lagradost.cloudstream3.LoadResponse
+import com.lagradost.cloudstream3.MainAPI
+import com.lagradost.cloudstream3.MainPageRequest
+import com.lagradost.cloudstream3.SearchResponse
+import com.lagradost.cloudstream3.TvType
+import com.lagradost.cloudstream3.app
+import com.lagradost.cloudstream3.mainPageOf
+import com.lagradost.cloudstream3.newAnimeLoadResponse
+import com.lagradost.cloudstream3.newEpisode
+import com.lagradost.cloudstream3.newHomePageResponse
+import com.lagradost.cloudstream3.newTvSeriesLoadResponse
+import com.lagradost.cloudstream3.newTvSeriesSearchResponse
+import com.lagradost.cloudstream3.utils.ExtractorLink
+import com.lagradost.cloudstream3.utils.ExtractorLinkType
+import com.lagradost.cloudstream3.utils.Qualities
+import com.lagradost.cloudstream3.utils.newExtractorLink
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
 
 class HindiDramaProvider : MainAPI() {
     override var mainUrl = "https://hindidrama.net"
     override var name = "HindiDrama"
-    override val supportedTypes = setOf(TvType.AsianDrama, TvType.TvSeries)
-    override var lang = "hi"
     override val hasMainPage = true
+    override var lang = "hi"
+    override val supportedTypes = setOf(TvType.AsianDrama, TvType.TvSeries)
 
-    private val embedReferer = "https://luplaylu.com/"
+    private val defaultHeaders = mapOf(
+        "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "Referer" to "$mainUrl/",
+        "Origin" to mainUrl
+    )
 
     override val mainPage = mainPageOf(
-        "$mainUrl/hindi-dubbed" to "Hindi Dubbed"
+        "$mainUrl/" to "Latest Dramas"
     )
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
-        val doc = app.get(request.data, referer = "$mainUrl/").document
-        val items = doc.select("a[href*='/watch-'], article a, .post a")
-            .mapNotNull { it.toSearchResult() }
-            .distinctBy { it.url }
+        val targetUrl = if (page <= 1) request.data else "${request.data.trimEnd('/')}/page/$page/"
+        val doc = app.get(targetUrl, headers = defaultHeaders).document
+        val items = doc.select("article, .post, .item, .movie-item, .drama-item").mapNotNull { el ->
+            val linkEl = el.selectFirst("a[href]") ?: return@mapNotNull null
+            val href = fixUrlNull(linkEl.attr("href")) ?: return@mapNotNull null
+            val title = el.selectFirst("h2, h3, .title, .entry-title")?.text()?.trim()
+                ?: linkEl.attr("title").ifBlank { linkEl.text() }.trim()
+            if (title.isBlank()) return@mapNotNull null
+            val poster = el.selectFirst("img")?.let { img ->
+                img.attr("data-src").ifBlank { img.attr("src") }
+            }?.let { fixUrlNull(it) }
 
-        return newHomePageResponse(request.name, items)
+            newTvSeriesSearchResponse(title, href, TvType.AsianDrama) {
+                posterUrl = poster
+            }
+        }
+        return newHomePageResponse(HomePageList(request.name, items), hasNext = items.isNotEmpty())
     }
 
     override suspend fun search(query: String): List<SearchResponse> {
-        val doc = app.get("$mainUrl/?s=${query.encode()}", referer = "$mainUrl/").document
-        return doc.select("a[href*='/watch-'], article a, .post a")
-            .mapNotNull { it.toSearchResult() }
-            .filter { it.name.contains(query, ignoreCase = true) }
-            .distinctBy { it.url }
+        val encoded = URLEncoder.encode(query, StandardCharsets.UTF_8.toString())
+        val searchUrl = "$mainUrl/?s=$encoded"
+        val doc = app.get(searchUrl, headers = defaultHeaders).document
+        return doc.select("article, .post, .item, .search-item, .result-item").mapNotNull { el ->
+            val linkEl = el.selectFirst("a[href]") ?: return@mapNotNull null
+            val href = fixUrlNull(linkEl.attr("href")) ?: return@mapNotNull null
+            val title = el.selectFirst("h2, h3, .title, .entry-title")?.text()?.trim()
+                ?: linkEl.attr("title").ifBlank { linkEl.text() }.trim()
+            if (title.isBlank()) return@mapNotNull null
+            val poster = el.selectFirst("img")?.let { img ->
+                img.attr("data-src").ifBlank { img.attr("src") }
+            }?.let { fixUrlNull(it) }
+
+            newTvSeriesSearchResponse(title, href, TvType.AsianDrama) {
+                posterUrl = poster
+            }
+        }
     }
 
     override suspend fun load(url: String): LoadResponse {
-        val doc = app.get(url, referer = "$mainUrl/").document
-        val title = doc.selectFirst("h1, .entry-title")?.text()?.trim() ?: "Hindi Drama"
-        val poster = doc.selectFirst("meta[property='og:image']")?.attr("content")
-        val plot = doc.selectFirst("meta[name='description']")?.attr("content")
+        val doc = app.get(url, headers = defaultHeaders).document
+        val title = doc.selectFirst("h1, .entry-title, .post-title")?.text()?.trim() ?: "HindiDrama"
+        val poster = doc.selectFirst("meta[property=og:image]")?.attr("content")?.let { fixUrlNull(it) }
+            ?: doc.selectFirst(".poster img, .thumb img, article img")?.attr("src")?.let { fixUrlNull(it) }
+        val plot = doc.selectFirst("meta[property=og:description]")?.attr("content")?.trim()
+            ?: doc.selectFirst(".entry-content p, .description p, .synopsis")?.text()?.trim()
 
-        val episodeEls = doc.select("a[href*='episode'], a[href*='-e0'], a[href*='-ep-']")
-            .filter { fixUrl(it.attr("href")) != url }
-            .distinctBy { fixUrl(it.attr("href")) }
-
-        val episodes = if (episodeEls.isNotEmpty()) {
-            episodeEls.mapIndexed { idx, el ->
-                newEpisode(fixUrl(el.attr("href"))) {
-                    name = el.text().trim().ifEmpty { "Episode ${idx + 1}" }
-                    episode = idx + 1
+        val episodeLinks = doc.select("a[href]").mapNotNull { a ->
+            val epUrl = fixUrlNull(a.attr("href")) ?: return@mapNotNull null
+            val epText = a.text().trim()
+            if (epUrl != url && (epText.contains("episode", ignoreCase = true) || epText.contains("ep", ignoreCase = true) || epUrl.contains("episode", ignoreCase = true))) {
+                newEpisode(epUrl) {
+                    name = epText.ifBlank { "Episode" }
                 }
+            } else {
+                null
             }
-        } else {
-            listOf(
-                newEpisode(url) {
-                    name = title
-                    episode = 1
-                }
-            )
+        }.distinctBy { it.data }
+
+        val episodes = episodeLinks.ifEmpty {
+            listOf(newEpisode(url) { name = "Watch" })
         }
 
         return newTvSeriesLoadResponse(title, url, TvType.AsianDrama, episodes) {
-            this.posterUrl = poster
+            posterUrl = poster
             this.plot = plot
         }
     }
@@ -69,70 +112,84 @@ class HindiDramaProvider : MainAPI() {
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
-        subtitleCallback: (SubtitleFile) -> Unit,
+        subtitleCallback: (com.lagradost.cloudstream3.SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val pageDoc = app.get(data, referer = "$mainUrl/").document
+        val doc = app.get(data, headers = defaultHeaders).document
+        val embedUrls = mutableListOf<String>()
+
+        doc.select("iframe[src], source[src], video[src]").forEach { el ->
+            val rawSrc = el.attr("src").ifBlank { el.attr("data-src") }
+            val resolved = fixUrlNull(rawSrc)
+            if (!resolved.isNullOrBlank()) {
+                embedUrls.add(resolved)
+            }
+        }
+
+        val htmlText = doc.html()
+        Regex("""https?://[^\s"'<>]+luplaylu\.com[^\s"'<>]*""").findAll(htmlText).forEach { match ->
+            embedUrls.add(match.value)
+        }
+        Regex("""https?://[^\s"'<>]+\.m3u8[^\s"'<>]*""").findAll(htmlText).forEach { match ->
+            embedUrls.add(match.value)
+        }
+
         var foundAny = false
-
-        val embedUrls = pageDoc.select("iframe[src], iframe[data-src]")
-            .mapNotNull { el ->
-                val rawSrc = el.attr("src").ifBlank { el.attr("data-src") }
-                fixUrlNull(rawSrc)
-            }
-            .filter { it.isNotBlank() && !it.contains("google") && !it.contains("doubleclick") }
-            .distinct()
-
-        for (embedUrl in embedUrls) {
-            if (loadExtractor(embedUrl, data, subtitleCallback, callback)) {
-                foundAny = true
-            }
-
-            val embedHtml = app.get(embedUrl, referer = "$mainUrl/").text
-            val m3u8Regex = Regex("""https?://[^\s"'<>\\]+\.m3u8[^\s"'<>\\]*""")
-            val matches = m3u8Regex.findAll(embedHtml)
-                .map { it.value.replace("\\/", "/").replace("\\u0026", "&") }
-                .distinct()
-
-            for (m3u8Url in matches) {
-                val activeReferer = if (embedUrl.contains("luplaylu")) embedReferer else embedUrl
-                callback.invoke(
+        for (embedUrl in embedUrls.distinct()) {
+            if (embedUrl.contains(".m3u8", ignoreCase = true)) {
+                callback(
                     newExtractorLink(
-                        source = this.name,
-                        name = "HindiDrama HLS",
-                        url = m3u8Url,
+                        source = name,
+                        name = "$name HLS",
+                        url = embedUrl,
                         type = ExtractorLinkType.M3U8
                     ) {
-                        this.referer = activeReferer
+                        this.referer = "$mainUrl/"
                         this.headers = mapOf(
-                            "Referer" to activeReferer,
-                            "Origin" to activeReferer.removeSuffix("/")
+                            "Referer" to "$mainUrl/",
+                            "Origin" to mainUrl
                         )
                         this.quality = Qualities.Unknown.value
                     }
                 )
                 foundAny = true
+                continue
+            }
+
+            if (embedUrl.contains("luplaylu.com", ignoreCase = true)) {
+                val playerHeaders = mapOf(
+                    "User-Agent" to defaultHeaders["User-Agent"]!!,
+                    "Referer" to "$mainUrl/",
+                    "Origin" to mainUrl
+                )
+                val playerBody = app.get(embedUrl, headers = playerHeaders).text
+                val m3u8Urls = Regex("""https?://[^\s"'<>]+master\.m3u8[^\s"'<>]*|https?://[^\s"'<>]+\.m3u8[^\s"'<>]*""")
+                    .findAll(playerBody)
+                    .map { it.value.replace("\\/", "/") }
+                    .distinct()
+                    .toList()
+
+                for (streamUrl in m3u8Urls) {
+                    callback(
+                        newExtractorLink(
+                            source = "$name LuPlayLu",
+                            name = "$name LuPlayLu HLS",
+                            url = streamUrl,
+                            type = ExtractorLinkType.M3U8
+                        ) {
+                            this.referer = "https://luplaylu.com/"
+                            this.headers = mapOf(
+                                "Referer" to "https://luplaylu.com/",
+                                "Origin" to "https://luplaylu.com"
+                            )
+                            this.quality = Qualities.Unknown.value
+                        }
+                    )
+                    foundAny = true
+                }
             }
         }
 
         return foundAny
-    }
-
-    private fun Element.toSearchResult(): SearchResponse? {
-        val href = fixUrl(this.attr("href"))
-        if (!href.startsWith(mainUrl) || href == mainUrl) return null
-
-        val rawTitle = this.attr("title")
-            .ifBlank { this.selectFirst("h2, h3, .title, img")?.attr("alt") ?: this.text() }
-            .trim()
-        if (rawTitle.isBlank()) return null
-
-        val poster = this.selectFirst("img")?.let { img ->
-            img.attr("src").ifBlank { img.attr("data-src") }
-        }
-
-        return newTvSeriesSearchResponse(rawTitle, href, TvType.AsianDrama) {
-            this.posterUrl = fixUrlNull(poster)
-        }
     }
 }
