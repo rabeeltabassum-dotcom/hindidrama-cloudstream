@@ -1,5 +1,6 @@
 package com.example.hindidrama
 
+import android.util.Base64
 import com.lagradost.cloudstream3.HomePageList
 import com.lagradost.cloudstream3.HomePageResponse
 import com.lagradost.cloudstream3.LoadResponse
@@ -40,14 +41,42 @@ class HindiDramaProvider : MainAPI() {
     )
 
     private fun resolveUrl(raw: String?): String? {
-        val trimmed = raw?.trim().orEmpty()
-        if (trimmed.isEmpty()) return null
+        val trimmed = raw?.trim()?.replace("\\/", "/")?.trim('"', '\'', '\\') ?: return null
+        if (trimmed.isEmpty() || trimmed.startsWith("about:") || trimmed.startsWith("javascript:")) return null
         return when {
             trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true) -> trimmed
             trimmed.startsWith("//") -> "https:$trimmed"
             trimmed.startsWith("/") -> "${mainUrl.trimEnd('/')}$trimmed"
             else -> "${mainUrl.trimEnd('/')}/$trimmed"
         }
+    }
+
+    private fun decodeBase64Candidates(text: String): List<String> {
+        val decodedList = mutableListOf<String>()
+        Regex("""[A-Za-z0-9+/=]{24,}""").findAll(text).take(60).forEach { match ->
+            try {
+                val bytes = Base64.decode(match.value, Base64.DEFAULT)
+                val decoded = String(bytes, StandardCharsets.UTF_8)
+                if (decoded.contains("http", ignoreCase = true) ||
+                    decoded.contains("luplaylu", ignoreCase = true) ||
+                    decoded.contains(".m3u8", ignoreCase = true)
+                ) {
+                    decodedList.add(decoded)
+                }
+            } catch (_: Exception) {
+            }
+        }
+        return decodedList
+    }
+
+    private fun extractM3u8Urls(content: String): List<String> {
+        val normalized = content.replace("\\/", "/")
+        val regex = Regex("""https?://[^\s"'<>\\)]+(?:master\.m3u8|\.m3u8)[^\s"'<>\\)]*""", RegexOption.IGNORE_CASE)
+        return regex.findAll(normalized)
+            .map { it.value.trim().trimEnd(',', ';', ')', ']', '}') }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .toList()
     }
 
     private fun extractSearchItems(doc: org.jsoup.nodes.Document): List<SearchResponse> {
@@ -155,23 +184,44 @@ class HindiDramaProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val doc = app.get(data, headers = defaultHeaders).document
-        val embedUrls = mutableListOf<String>()
-
-        doc.select("iframe[src], iframe[data-src], source[src], video[src]").forEach { el ->
-            val rawSrc = el.attr("src").takeIf { it.isNotBlank() } ?: el.attr("data-src")
-            val resolved = resolveUrl(rawSrc)
-            if (!resolved.isNullOrBlank()) {
-                embedUrls.add(resolved)
+        val res = app.get(data, headers = defaultHeaders)
+        val doc = res.document
+        val rawHtml = res.text
+        val combinedText = buildString {
+            append(rawHtml)
+            append('\n')
+            decodeBase64Candidates(rawHtml).forEach {
+                append(it)
+                append('\n')
             }
         }
 
-        val htmlText = doc.html()
-        Regex("""https?://[^\s"'<>]+luplaylu\.com[^\s"'<>]*""").findAll(htmlText).forEach { match ->
-            embedUrls.add(match.value)
+        val embedUrls = mutableListOf<String>()
+
+        doc.select("iframe, embed, source, video, [data-src], [data-url], [data-embed], [data-link]").forEach { el ->
+            val candidates = listOf(
+                el.attr("src"),
+                el.attr("data-src"),
+                el.attr("data-url"),
+                el.attr("data-embed"),
+                el.attr("data-link")
+            )
+            candidates.forEach { raw ->
+                val resolved = resolveUrl(raw)
+                if (!resolved.isNullOrBlank()) {
+                    embedUrls.add(resolved)
+                }
+            }
         }
-        Regex("""https?://[^\s"'<>]+\.m3u8[^\s"'<>]*""").findAll(htmlText).forEach { match ->
-            embedUrls.add(match.value)
+
+        Regex("""https?://[^\s"'<>\\)]+luplaylu\.com[^\s"'<>\\)]*""", RegexOption.IGNORE_CASE)
+            .findAll(combinedText.replace("\\/", "/"))
+            .forEach { match ->
+                resolveUrl(match.value)?.let { embedUrls.add(it) }
+            }
+
+        extractM3u8Urls(combinedText).forEach { m3u8Url ->
+            embedUrls.add(m3u8Url)
         }
 
         var foundAny = false
@@ -184,9 +234,9 @@ class HindiDramaProvider : MainAPI() {
                         url = embedUrl,
                         type = ExtractorLinkType.M3U8
                     ) {
-                        this.referer = "$mainUrl/"
+                        this.referer = data
                         this.headers = mapOf(
-                            "Referer" to "$mainUrl/",
+                            "Referer" to data,
                             "Origin" to mainUrl
                         )
                         this.quality = Qualities.Unknown.value
@@ -202,12 +252,16 @@ class HindiDramaProvider : MainAPI() {
                     "Referer" to "$mainUrl/",
                     "Origin" to mainUrl
                 )
-                val playerBody = app.get(embedUrl, headers = playerHeaders).text
-                val m3u8Urls = Regex("""https?://[^\s"'<>]+master\.m3u8[^\s"'<>]*|https?://[^\s"'<>]+\.m3u8[^\s"'<>]*""")
-                    .findAll(playerBody)
-                    .map { it.value.replace("\\/", "/") }
-                    .distinct()
-                    .toList()
+                val playerHtml = app.get(embedUrl, headers = playerHeaders).text
+                val decodedPlayer = buildString {
+                    append(playerHtml)
+                    append('\n')
+                    decodeBase64Candidates(playerHtml).forEach {
+                        append(it)
+                        append('\n')
+                    }
+                }
+                val m3u8Urls = extractM3u8Urls(decodedPlayer)
 
                 for (streamUrl in m3u8Urls) {
                     callback(
