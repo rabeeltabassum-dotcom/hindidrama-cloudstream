@@ -48,11 +48,9 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Build Plugins
         run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
           cd $GITHUB_WORKSPACE/src
           chmod +x gradlew
           ./gradlew make makePluginsJson
