@@ -47,13 +47,17 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+          cache: "gradle"
+          cache-dependency-path: |
+            src/**/*.gradle*
+            src/gradle/wrapper/gradle-wrapper.properties
 
       - name: Build Plugins
         run: |
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager --licenses > /dev/null 2>&1 || true
           cd $GITHUB_WORKSPACE/src
           chmod +x gradlew
-          ./gradlew make makePluginsJson
+          ./gradlew make makePluginsJson --no-daemon
           find . -path "*/build/*.cs3" -exec cp {} $GITHUB_WORKSPACE/builds/ \; || true
           cp build/plugins.json $GITHUB_WORKSPACE/builds/
 
@@ -63,3 +67,5 @@ jobs:
           git add .
           git commit -m "Build $GITHUB_SHA" || exit 0
           git push -u origin builds --force
+
+  
