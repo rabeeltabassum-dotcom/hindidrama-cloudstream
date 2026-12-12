@@ -69,6 +69,30 @@ class HindiDramaProvider : MainAPI() {
         return decodedList
     }
 
+    private fun unpackEvalScripts(text: String): String {
+        val packedRegex = Regex(
+            """\}\s*\(\s*'(.*?)'\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*'(.*?)'\.split\s*\(\s*'\|'\s*\)""",
+            setOf(RegexOption.DOT_MATCHES_ALL)
+        )
+        val unpackedParts = mutableListOf<String>()
+        packedRegex.findAll(text).forEach { match ->
+            val payload = match.groupValues[1]
+            val radix = match.groupValues[2].toIntOrNull() ?: 36
+            val count = match.groupValues[3].toIntOrNull() ?: 0
+            val syms = match.groupValues[4].split("|")
+            if (radix in 2..62 && count > 0) {
+                var result = payload
+                for (i in count - 1 downTo 0) {
+                    val word = if (i < syms.size && syms[i].isNotEmpty()) syms[i] else i.toString(radix.coerceAtMost(36))
+                    val token = i.toString(radix.coerceAtMost(36))
+                    result = result.replace(Regex("""\b${Regex.escape(token)}\b"""), word)
+                }
+                unpackedParts.add(result)
+            }
+        }
+        return unpackedParts.joinToString("\n")
+    }
+
     private fun extractM3u8Urls(content: String): List<String> {
         val normalized = content.replace("\\/", "/")
         val regex = Regex("""https?://[^\s"'<>\\)]+(?:master\.m3u8|\.m3u8)[^\s"'<>\\)]*""", RegexOption.IGNORE_CASE)
@@ -190,6 +214,8 @@ class HindiDramaProvider : MainAPI() {
         val combinedText = buildString {
             append(rawHtml)
             append('\n')
+            append(unpackEvalScripts(rawHtml))
+            append('\n')
             decodeBase64Candidates(rawHtml).forEach {
                 append(it)
                 append('\n')
@@ -255,6 +281,8 @@ class HindiDramaProvider : MainAPI() {
                 val playerHtml = app.get(embedUrl, headers = playerHeaders).text
                 val decodedPlayer = buildString {
                     append(playerHtml)
+                    append('\n')
+                    append(unpackEvalScripts(playerHtml))
                     append('\n')
                     decodeBase64Candidates(playerHtml).forEach {
                         append(it)
