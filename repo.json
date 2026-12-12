@@ -1,0 +1,8 @@
+{
+  "name": "HindiDrama CloudStream Repo",
+  "description": "Custom CloudStream plugin for HindiDrama",
+  "manifestVersion": 1,
+  "pluginLists": [
+    "https://raw.githubusercontent.com/rabeeltabassum-dotcom/hindidrama-cloudstream/builds/plugins.json"
+  ]
+}
