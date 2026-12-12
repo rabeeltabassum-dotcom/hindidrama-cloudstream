@@ -26,10 +26,11 @@ class HindiDramaProvider : MainAPI() {
     override var name = "HindiDrama"
     override val hasMainPage = true
     override var lang = "hi"
-    override val supportedTypes = setOf(TvType.AsianDrama, TvType.TvSeries)
+    override val supportedTypes = setOf(TvType.AsianDrama, TvType.TvSeries, TvType.Movie)
 
     private val defaultHeaders = mapOf(
-        "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "User-Agent" to "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36",
+        "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Referer" to "$mainUrl/",
         "Origin" to mainUrl
     )
@@ -49,26 +50,56 @@ class HindiDramaProvider : MainAPI() {
         }
     }
 
-    override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
-        val targetUrl = if (page <= 1) request.data else "${request.data.trimEnd('/')}/page/$page/"
-        val doc = app.get(targetUrl, headers = defaultHeaders).document
-        val items = doc.select("article, .post, .item, .movie-item, .drama-item").mapNotNull { el ->
+    private fun extractSearchItems(doc: org.jsoup.nodes.Document): List<SearchResponse> {
+        val containers = doc.select("article, .post, .item, .movie-item, .drama-item, .search-item, .result-item, .box, .card, .thumb")
+        val parsedCards = containers.mapNotNull { el ->
             val linkEl = el.selectFirst("a[href]") ?: return@mapNotNull null
             val href = resolveUrl(linkEl.attr("href")) ?: return@mapNotNull null
-            val headingText = el.selectFirst("h2, h3, .title, .entry-title")?.text()?.trim().orEmpty()
+            if (href.trimEnd('/') == mainUrl.trimEnd('/')) return@mapNotNull null
+
+            val headingText = el.selectFirst("h1, h2, h3, h4, .title, .entry-title, .name")?.text()?.trim().orEmpty()
             val title = headingText.ifEmpty {
                 linkEl.attr("title").trim().ifEmpty { linkEl.text().trim() }
             }
-            if (title.isBlank()) return@mapNotNull null
+            if (title.isBlank() || title.length < 2) return@mapNotNull null
 
             val imgEl = el.selectFirst("img")
+            val rawPoster = imgEl?.attr("data-src")?.takeIf { it.isNotBlank() }
+                ?: imgEl?.attr("data-lazy-src")?.takeIf { it.isNotBlank() }
+                ?: imgEl?.attr("src")
+            val poster = resolveUrl(rawPoster)
+
+            newTvSeriesSearchResponse(title, href, TvType.AsianDrama) {
+                posterUrl = poster
+            }
+        }.distinctBy { it.url }
+
+        if (parsedCards.isNotEmpty()) return parsedCards
+
+        val baseHost = mainUrl.removePrefix("https://").removePrefix("http://").substringBefore("/")
+        return doc.select("a[href]").mapNotNull { a ->
+            val href = resolveUrl(a.attr("href")) ?: return@mapNotNull null
+            if (!href.contains(baseHost, ignoreCase = true)) return@mapNotNull null
+            if (href.contains("/category/") || href.contains("/tag/") || href.contains("/page/") || href.contains("/wp-")) {
+                return@mapNotNull null
+            }
+            val title = a.attr("title").trim().ifEmpty { a.text().trim() }
+            if (title.isBlank() || title.length < 3) return@mapNotNull null
+
+            val imgEl = a.selectFirst("img")
             val rawPoster = imgEl?.attr("data-src")?.takeIf { it.isNotBlank() } ?: imgEl?.attr("src")
             val poster = resolveUrl(rawPoster)
 
             newTvSeriesSearchResponse(title, href, TvType.AsianDrama) {
                 posterUrl = poster
             }
-        }
+        }.distinctBy { it.url }.take(40)
+    }
+
+    override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
+        val targetUrl = if (page <= 1) request.data else "${request.data.trimEnd('/')}/page/$page/"
+        val doc = app.get(targetUrl, headers = defaultHeaders).document
+        val items = extractSearchItems(doc)
         return newHomePageResponse(HomePageList(request.name, items), hasNext = items.isNotEmpty())
     }
 
@@ -76,34 +107,18 @@ class HindiDramaProvider : MainAPI() {
         val encoded = URLEncoder.encode(query, StandardCharsets.UTF_8.toString())
         val searchUrl = "$mainUrl/?s=$encoded"
         val doc = app.get(searchUrl, headers = defaultHeaders).document
-        return doc.select("article, .post, .item, .search-item, .result-item").mapNotNull { el ->
-            val linkEl = el.selectFirst("a[href]") ?: return@mapNotNull null
-            val href = resolveUrl(linkEl.attr("href")) ?: return@mapNotNull null
-            val headingText = el.selectFirst("h2, h3, .title, .entry-title")?.text()?.trim().orEmpty()
-            val title = headingText.ifEmpty {
-                linkEl.attr("title").trim().ifEmpty { linkEl.text().trim() }
-            }
-            if (title.isBlank()) return@mapNotNull null
-
-            val imgEl = el.selectFirst("img")
-            val rawPoster = imgEl?.attr("data-src")?.takeIf { it.isNotBlank() } ?: imgEl?.attr("src")
-            val poster = resolveUrl(rawPoster)
-
-            newTvSeriesSearchResponse(title, href, TvType.AsianDrama) {
-                posterUrl = poster
-            }
-        }
+        return extractSearchItems(doc)
     }
 
     override suspend fun load(url: String): LoadResponse {
         val doc = app.get(url, headers = defaultHeaders).document
         val title = doc.selectFirst("h1, .entry-title, .post-title")?.text()?.trim()?.ifBlank { null } ?: "HindiDrama"
         val ogImage = doc.selectFirst("meta[property=og:image]")?.attr("content")
-        val fallbackImg = doc.selectFirst(".poster img, .thumb img, article img")?.attr("src")
+        val fallbackImg = doc.selectFirst(".poster img, .thumb img, article img, img")?.attr("src")
         val poster = resolveUrl(ogImage?.takeIf { it.isNotBlank() } ?: fallbackImg)
 
         val ogDesc = doc.selectFirst("meta[property=og:description]")?.attr("content")?.trim()
-        val fallbackDesc = doc.selectFirst(".entry-content p, .description p, .synopsis")?.text()?.trim()
+        val fallbackDesc = doc.selectFirst(".entry-content p, .description p, .synopsis, p")?.text()?.trim()
         val plot = ogDesc?.takeIf { it.isNotBlank() } ?: fallbackDesc
 
         val episodeLinks = doc.select("a[href]").mapNotNull { a ->
@@ -112,7 +127,8 @@ class HindiDramaProvider : MainAPI() {
             val isEpisode = epUrl != url && (
                 epText.contains("episode", ignoreCase = true) ||
                     epText.contains("ep", ignoreCase = true) ||
-                    epUrl.contains("episode", ignoreCase = true)
+                    epUrl.contains("episode", ignoreCase = true) ||
+                    epUrl.contains("ep-", ignoreCase = true)
                 )
             if (isEpisode) {
                 newEpisode(epUrl).apply {
