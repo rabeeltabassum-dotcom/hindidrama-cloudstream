@@ -37,11 +37,15 @@ class HindiDramaProvider : MainAPI() {
     )
 
     override val mainPage = mainPageOf(
-        "$mainUrl/" to "Latest Dramas"
+        "$mainUrl/" to "Latest Dramas",
+        "$mainUrl/category/korean/" to "Korean Dramas",
+        "$mainUrl/category/chinese/" to "Chinese Dramas",
+        "$mainUrl/category/japanese/" to "Japanese Dramas",
+        "$mainUrl/category/indian/" to "Indian Dramas"
     )
 
     private fun resolveUrl(raw: String?): String? {
-        val trimmed = raw?.trim()?.replace("\\/", "/")?.trim('"', '\'', '\\') ?: return null
+        val trimmed = raw?.trim()?.replace("\\/", "/")?.trim('"', '\'', '\\', '(', ')') ?: return null
         if (trimmed.isEmpty() || trimmed.startsWith("about:") || trimmed.startsWith("javascript:")) return null
         return when {
             trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true) -> trimmed
@@ -53,12 +57,13 @@ class HindiDramaProvider : MainAPI() {
 
     private fun decodeBase64Candidates(text: String): List<String> {
         val decodedList = mutableListOf<String>()
-        Regex("""[A-Za-z0-9+/=]{24,}""").findAll(text).take(60).forEach { match ->
+        Regex("""[A-Za-z0-9+/=]{24,}""").findAll(text).take(80).forEach { match ->
             try {
                 val bytes = Base64.decode(match.value, Base64.DEFAULT)
                 val decoded = String(bytes, StandardCharsets.UTF_8)
                 if (decoded.contains("http", ignoreCase = true) ||
                     decoded.contains("luplaylu", ignoreCase = true) ||
+                    decoded.contains("lulu", ignoreCase = true) ||
                     decoded.contains(".m3u8", ignoreCase = true)
                 ) {
                     decodedList.add(decoded)
@@ -150,8 +155,13 @@ class HindiDramaProvider : MainAPI() {
     }
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
-        val targetUrl = if (page <= 1) request.data else "${request.data.trimEnd('/')}/page/$page/"
-        val doc = app.get(targetUrl, headers = defaultHeaders).document
+        val base = request.data.trimEnd('/')
+        val targetUrl = if (page <= 1) "$base/" else "$base/page/$page/"
+        val doc = try {
+            app.get(targetUrl, headers = defaultHeaders).document
+        } catch (_: Exception) {
+            app.get(request.data, headers = defaultHeaders).document
+        }
         val items = extractSearchItems(doc)
         return newHomePageResponse(HomePageList(request.name, items), hasNext = items.isNotEmpty())
     }
@@ -180,6 +190,7 @@ class HindiDramaProvider : MainAPI() {
             val isEpisode = epUrl != url && (
                 epText.contains("episode", ignoreCase = true) ||
                     epText.contains("ep", ignoreCase = true) ||
+                    epText.contains("watch", ignoreCase = true) ||
                     epUrl.contains("episode", ignoreCase = true) ||
                     epUrl.contains("ep-", ignoreCase = true)
                 )
@@ -202,6 +213,61 @@ class HindiDramaProvider : MainAPI() {
         }
     }
 
+    private fun collectCandidateUrls(doc: org.jsoup.nodes.Document, html: String): List<String> {
+        val urls = mutableListOf<String>()
+
+        doc.select("iframe, embed, source, video, a, button, li, div, span").forEach { el ->
+            listOf(
+                el.attr("src"),
+                el.attr("data-src"),
+                el.attr("data-url"),
+                el.attr("data-embed"),
+                el.attr("data-link"),
+                el.attr("data-server"),
+                el.attr("data-player"),
+                el.attr("data-episode"),
+                el.attr("data-id"),
+                el.attr("data-post"),
+                el.attr("href")
+            ).forEach { raw ->
+                val resolved = resolveUrl(raw)
+                if (!resolved.isNullOrBlank()) {
+                    urls.add(resolved)
+                }
+            }
+
+            val onclickVal = el.attr("onclick")
+            if (onclickVal.isNotBlank()) {
+                Regex("""https?://[^\s"'<>()\\]+|/[^\s"'<>()\\]+""").findAll(onclickVal).forEach { m ->
+                    resolveUrl(m.value)?.let { urls.add(it) }
+                }
+            }
+        }
+
+        val combined = buildString {
+            append(html)
+            append('\n')
+            append(unpackEvalScripts(html))
+            append('\n')
+            decodeBase64Candidates(html).forEach {
+                append(it)
+                append('\n')
+            }
+        }.replace("\\/", "/")
+
+        Regex("""https?://[^\s"'<>\\)]+(?:luplaylu|lulu|abyss|byse|vidara|vidhd)[^\s"'<>\\)]*""", RegexOption.IGNORE_CASE)
+            .findAll(combined)
+            .forEach { match ->
+                resolveUrl(match.value)?.let { urls.add(it) }
+            }
+
+        extractM3u8Urls(combined).forEach { m3u8Url ->
+            urls.add(m3u8Url)
+        }
+
+        return urls.distinct()
+    }
+
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
@@ -211,52 +277,39 @@ class HindiDramaProvider : MainAPI() {
         val res = app.get(data, headers = defaultHeaders)
         val doc = res.document
         val rawHtml = res.text
-        val combinedText = buildString {
-            append(rawHtml)
-            append('\n')
-            append(unpackEvalScripts(rawHtml))
-            append('\n')
-            decodeBase64Candidates(rawHtml).forEach {
-                append(it)
-                append('\n')
+
+        val initialCandidates = collectCandidateUrls(doc, rawHtml)
+        val extraPlayerPages = initialCandidates.filter { candidate ->
+            !candidate.contains(".m3u8", ignoreCase = true) &&
+                !candidate.contains("luplaylu", ignoreCase = true) &&
+                (
+                    candidate.contains("embed", ignoreCase = true) ||
+                        candidate.contains("player", ignoreCase = true) ||
+                        candidate.contains("server", ignoreCase = true) ||
+                        candidate.contains("watch", ignoreCase = true) ||
+                        candidate.contains("episode", ignoreCase = true)
+                    )
+        }.take(10)
+
+        val allEmbeds = initialCandidates.toMutableList()
+        for (subPageUrl in extraPlayerPages) {
+            try {
+                val subRes = app.get(subPageUrl, headers = defaultHeaders)
+                allEmbeds.addAll(collectCandidateUrls(subRes.document, subRes.text))
+            } catch (_: Exception) {
             }
-        }
-
-        val embedUrls = mutableListOf<String>()
-
-        doc.select("iframe, embed, source, video, [data-src], [data-url], [data-embed], [data-link]").forEach { el ->
-            val candidates = listOf(
-                el.attr("src"),
-                el.attr("data-src"),
-                el.attr("data-url"),
-                el.attr("data-embed"),
-                el.attr("data-link")
-            )
-            candidates.forEach { raw ->
-                val resolved = resolveUrl(raw)
-                if (!resolved.isNullOrBlank()) {
-                    embedUrls.add(resolved)
-                }
-            }
-        }
-
-        Regex("""https?://[^\s"'<>\\)]+luplaylu\.com[^\s"'<>\\)]*""", RegexOption.IGNORE_CASE)
-            .findAll(combinedText.replace("\\/", "/"))
-            .forEach { match ->
-                resolveUrl(match.value)?.let { embedUrls.add(it) }
-            }
-
-        extractM3u8Urls(combinedText).forEach { m3u8Url ->
-            embedUrls.add(m3u8Url)
         }
 
         var foundAny = false
-        for (embedUrl in embedUrls.distinct()) {
+        var serverIndex = 1
+
+        for (embedUrl in allEmbeds.distinct()) {
             if (embedUrl.contains(".m3u8", ignoreCase = true)) {
+                val label = "$name Server $serverIndex HLS"
                 callback(
                     newExtractorLink(
                         source = name,
-                        name = "$name HLS",
+                        name = label,
                         url = embedUrl,
                         type = ExtractorLinkType.M3U8
                     ) {
@@ -268,17 +321,23 @@ class HindiDramaProvider : MainAPI() {
                         this.quality = Qualities.Unknown.value
                     }
                 )
+                serverIndex++
                 foundAny = true
                 continue
             }
 
-            if (embedUrl.contains("luplaylu.com", ignoreCase = true)) {
+            if (embedUrl.contains("luplaylu", ignoreCase = true) || embedUrl.contains("lulu", ignoreCase = true)) {
                 val playerHeaders = mapOf(
                     "User-Agent" to defaultHeaders["User-Agent"]!!,
                     "Referer" to "$mainUrl/",
                     "Origin" to mainUrl
                 )
-                val playerHtml = app.get(embedUrl, headers = playerHeaders).text
+                val playerHtml = try {
+                    app.get(embedUrl, headers = playerHeaders).text
+                } catch (_: Exception) {
+                    ""
+                }
+
                 val decodedPlayer = buildString {
                     append(playerHtml)
                     append('\n')
@@ -292,10 +351,11 @@ class HindiDramaProvider : MainAPI() {
                 val m3u8Urls = extractM3u8Urls(decodedPlayer)
 
                 for (streamUrl in m3u8Urls) {
+                    val label = "$name LuluStream Server $serverIndex"
                     callback(
                         newExtractorLink(
-                            source = "$name LuPlayLu",
-                            name = "$name LuPlayLu HLS",
+                            source = "$name LuluStream",
+                            name = label,
                             url = streamUrl,
                             type = ExtractorLinkType.M3U8
                         ) {
@@ -307,6 +367,7 @@ class HindiDramaProvider : MainAPI() {
                             this.quality = Qualities.Unknown.value
                         }
                     )
+                    serverIndex++
                     foundAny = true
                 }
             }
