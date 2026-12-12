@@ -65,14 +65,18 @@ class HindiDramaProvider : MainAPI() {
 
     private fun decodeBase64Candidates(text: String): List<String> {
         val decodedList = mutableListOf<String>()
-        Regex("""[A-Za-z0-9+/=]{20,}""").findAll(text).take(120).forEach { match ->
+        Regex("""[A-Za-z0-9+/=_-]{20,}""").findAll(text).take(150).forEach { match ->
             try {
-                val bytes = Base64.decode(match.value, Base64.DEFAULT)
+                val normalized = match.value.replace('-', '+').replace('_', '/')
+                val padLen = (4 - normalized.length % 4) % 4
+                val padded = normalized + "=".repeat(padLen)
+                val bytes = Base64.decode(padded, Base64.DEFAULT)
                 val decoded = String(bytes, StandardCharsets.UTF_8)
                 if (decoded.contains("http", ignoreCase = true) ||
                     decoded.contains("luplaylu", ignoreCase = true) ||
                     decoded.contains("lulu", ignoreCase = true) ||
                     decoded.contains("hls", ignoreCase = true) ||
+                    decoded.contains("tnmr", ignoreCase = true) ||
                     decoded.contains(".m3u8", ignoreCase = true)
                 ) {
                     decodedList.add(decoded)
@@ -117,7 +121,7 @@ class HindiDramaProvider : MainAPI() {
                 resolveUrl(m.value.trimEnd(',', ';', ')', ']', '}'), base)?.let { results.add(it) }
             }
 
-        Regex("""(?:file|src|url|hls|stream|playlist)\s*[:=]\s*["']([^"']+\.m3u8[^"']*)["']""", RegexOption.IGNORE_CASE)
+        Regex("""(?:file|src|url|hls|stream|playlist|master)\s*[:=]\s*["']([^"']+\.m3u8[^"']*)["']""", RegexOption.IGNORE_CASE)
             .findAll(normalized)
             .forEach { m ->
                 resolveUrl(m.groupValues[1], base)?.let { results.add(it) }
@@ -127,14 +131,19 @@ class HindiDramaProvider : MainAPI() {
             .findAll(normalized)
             .forEach { m ->
                 val rawUrl = m.value.trim().trimEnd(',', ';', ')', ']', '}')
-                val cleanUrl = if (rawUrl.contains(".m3u8", ignoreCase = true)) {
-                    rawUrl
+                val queryPart = rawUrl.substringAfter('?', "").takeIf { it.isNotBlank() }?.let { "?$it" } ?: ""
+                val withoutQuery = rawUrl.substringBefore('?')
+                if (withoutQuery.endsWith(".m3u8", ignoreCase = true)) {
+                    resolveUrl(rawUrl, base)?.let { results.add(it) }
                 } else {
-                    val dirPart = rawUrl.substringBeforeLast('/')
-                    val queryPart = rawUrl.substringAfter('?', "").takeIf { it.isNotBlank() }?.let { "?$it" } ?: ""
-                    "$dirPart/master.m3u8$queryPart"
+                    val dirPart = if (withoutQuery.contains("/seg-", ignoreCase = true) || withoutQuery.contains('.')) {
+                        withoutQuery.substringBeforeLast('/')
+                    } else {
+                        withoutQuery.trimEnd('/')
+                    }
+                    resolveUrl("$dirPart/master.m3u8$queryPart", base)?.let { results.add(it) }
+                    resolveUrl("$dirPart/index.m3u8$queryPart", base)?.let { results.add(it) }
                 }
-                resolveUrl(cleanUrl, base)?.let { results.add(it) }
             }
 
         return results.distinct()
@@ -149,7 +158,7 @@ class HindiDramaProvider : MainAPI() {
             .toList()
     }
 
-    private fun extractSearchItems(doc: org.jsoup.nodes.Document): List<SearchResponse> {
+    private fun extractSearchItems(doc: org.jsoup.nodes.Document, queryFilter: String? = null): List<SearchResponse> {
         val containers = doc.select("article, .post, .item, .movie-item, .drama-item, .search-item, .result-item, .box, .card, .thumb")
         val parsedCards = containers.mapNotNull { el ->
             val linkEl = el.selectFirst("a[href]") ?: return@mapNotNull null
@@ -176,7 +185,7 @@ class HindiDramaProvider : MainAPI() {
         if (parsedCards.isNotEmpty()) return parsedCards
 
         val baseHost = mainUrl.removePrefix("https://").removePrefix("http://").substringBefore("/")
-        return doc.select("a[href]").mapNotNull { a ->
+        val fallbackLinks = doc.select("a[href]").mapNotNull { a ->
             val href = resolveUrl(a.attr("href")) ?: return@mapNotNull null
             if (!href.contains(baseHost, ignoreCase = true)) return@mapNotNull null
             if (href.contains("/category/") || href.contains("/tag/") || href.contains("/page/") || href.contains("/wp-")) {
@@ -192,7 +201,14 @@ class HindiDramaProvider : MainAPI() {
             newTvSeriesSearchResponse(title, href, TvType.AsianDrama) {
                 posterUrl = poster
             }
-        }.distinctBy { it.url }.take(40)
+        }.distinctBy { it.url }
+
+        val q = queryFilter?.trim()?.lowercase().orEmpty()
+        if (q.isNotEmpty()) {
+            val matched = fallbackLinks.filter { it.name.lowercase().contains(q) }
+            if (matched.isNotEmpty()) return matched.take(40)
+        }
+        return fallbackLinks.take(40)
     }
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
@@ -209,9 +225,27 @@ class HindiDramaProvider : MainAPI() {
 
     override suspend fun search(query: String): List<SearchResponse> {
         val encoded = URLEncoder.encode(query, StandardCharsets.UTF_8.toString())
-        val searchUrl = "$mainUrl/?s=$encoded"
-        val doc = app.get(searchUrl, headers = defaultHeaders).document
-        return extractSearchItems(doc)
+        val searchUrls = listOf(
+            "$mainUrl/?s=$encoded",
+            "$mainUrl/?search=$encoded",
+            "$mainUrl/search/$encoded/"
+        )
+
+        for (searchUrl in searchUrls) {
+            try {
+                val doc = app.get(searchUrl, headers = defaultHeaders).document
+                val items = extractSearchItems(doc, query)
+                if (items.isNotEmpty()) return items
+            } catch (_: Exception) {
+            }
+        }
+
+        return try {
+            val homeDoc = app.get("$mainUrl/", headers = defaultHeaders).document
+            extractSearchItems(homeDoc, query)
+        } catch (_: Exception) {
+            emptyList()
+        }
     }
 
     override suspend fun load(url: String): LoadResponse {
@@ -233,6 +267,7 @@ class HindiDramaProvider : MainAPI() {
                     epText.contains("ep", ignoreCase = true) ||
                     epText.contains("watch", ignoreCase = true) ||
                     epUrl.contains("episode", ignoreCase = true) ||
+                    epUrl.contains("watch-", ignoreCase = true) ||
                     epUrl.contains("ep-", ignoreCase = true)
                 )
             if (isEpisode) {
@@ -291,6 +326,10 @@ class HindiDramaProvider : MainAPI() {
                 resolveUrl(match.value, base)?.let { urls.add(it) }
             }
 
+        Regex("""/(?:e|embed|v|watch|play)/[A-Za-z0-9_-]{4,}[^\s"'<>\\)]*""").findAll(combined).forEach { m ->
+            resolveUrl(m.value, "https://luplaylu.com")?.let { urls.add(it) }
+        }
+
         extractM3u8AndHlsUrls(combined, base).forEach { streamUrl ->
             urls.add(streamUrl)
         }
@@ -311,6 +350,8 @@ class HindiDramaProvider : MainAPI() {
         val initialCandidates = collectCandidateUrls(doc, rawHtml, data)
         val extraPlayerPages = initialCandidates.filter { candidate ->
             !candidate.contains(".m3u8", ignoreCase = true) &&
+                !candidate.contains("/hls", ignoreCase = true) &&
+                !candidate.contains("tnmr.org", ignoreCase = true) &&
                 !candidate.contains("luplaylu", ignoreCase = true) &&
                 !candidate.contains("lulu", ignoreCase = true) &&
                 (
@@ -336,7 +377,7 @@ class HindiDramaProvider : MainAPI() {
         var serverIndex = 1
 
         for (embedUrl in allEmbeds.distinct()) {
-            if (embedUrl.contains(".m3u8", ignoreCase = true) || embedUrl.contains("/hls", ignoreCase = true)) {
+            if (embedUrl.contains(".m3u8", ignoreCase = true) || embedUrl.contains("/hls", ignoreCase = true) || embedUrl.contains("tnmr.org", ignoreCase = true)) {
                 val useLuluHeaders = embedUrl.contains("tnmr.org", ignoreCase = true) || embedUrl.contains("luplaylu", ignoreCase = true)
                 val refHeader = if (useLuluHeaders) "https://luplaylu.com/" else data
                 val origHeader = if (useLuluHeaders) "https://luplaylu.com" else mainUrl
