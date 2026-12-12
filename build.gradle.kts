@@ -57,7 +57,9 @@ subprojects {
                 freeCompilerArgs.addAll(
                     "-Xno-call-assertions",
                     "-Xno-param-assertions",
-                    "-Xno-receiver-assertions"
+                    "-Xno-receiver-assertions",
+                    "-language-version=1.9",
+                    "-api-version=1.9"
                 )
             }
         }
