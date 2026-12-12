@@ -1,5 +1,9 @@
 version = 1
 
+android {
+    namespace = "com.example.hindidrama"
+}
+
 cloudstream {
     language = "hi"
     description = "HindiDrama K-Drama & Asian Drama plugin"
