@@ -129,6 +129,13 @@ class HindiDramaProvider : MainAPI() {
                 resolveUrl(m.groupValues[1], base)?.let { results.add(it) }
             }
 
+        // Player configs often store relative playlist paths rather than absolute URLs.
+        Regex("""["']((?:https?:)?//[^"'<>]+\.m3u8[^"'<>]*|/[^"'<>]+\.m3u8[^"'<>]*|(?:\.\.?/)?[^"'<>]+\.m3u8[^"'<>]*)["']""", RegexOption.IGNORE_CASE)
+            .findAll(normalized)
+            .forEach { m ->
+                resolveUrl(m.groupValues[1], base)?.let { results.add(it) }
+            }
+
         Regex("""https?://[^\s"'<>\\)]+/hls\d*/[^\s"'<>\\)]+""", RegexOption.IGNORE_CASE)
             .findAll(normalized)
             .forEach { m ->
@@ -348,7 +355,11 @@ class HindiDramaProvider : MainAPI() {
             doc.select("iframe[src], video[src], source[src]").mapNotNull {
                 resolveUrl(it.attr("src"), data)
             }).distinct()
-        val extraPlayerPages = initialCandidates.filter { candidate ->
+        // Fetch iframe pages even when their URL has no obvious "player/embed" keyword.
+        val iframePages = doc.select("iframe[src], iframe[data-src]").mapNotNull { frame ->
+            resolveUrl(frame.attr("data-src").ifBlank { frame.attr("src") }, data)
+        }
+        val keywordPlayerPages = initialCandidates.filter { candidate ->
             !candidate.contains(".m3u8", ignoreCase = true) &&
                 !candidate.contains("/hls", ignoreCase = true) &&
                 !candidate.contains("tnmr.org", ignoreCase = true) &&
@@ -362,7 +373,8 @@ class HindiDramaProvider : MainAPI() {
                         candidate.contains("episode", ignoreCase = true) ||
                         candidate.contains("ajax", ignoreCase = true)
                     )
-        }.take(12)
+        }
+        val extraPlayerPages = (iframePages + keywordPlayerPages).distinct().take(12)
 
         val allEmbeds = initialCandidates.toMutableList()
         for (subPageUrl in extraPlayerPages) {
@@ -456,9 +468,11 @@ class HindiDramaProvider : MainAPI() {
 
         // Delegate supported third-party embed pages to CloudStream's extractor registry.
         // The site's player may change domains; hard-coded host matching alone is brittle.
-        val delegated = (initialCandidates + extraPlayerPages).distinct()
+        // Delegate discovered nested embeds too; same-origin player routes may themselves
+        // be supported by an extractor or expose another provider-specific player layer.
+        val delegated = allEmbeds.distinct()
         for (candidate in delegated) {
-            if (candidate == data || candidate.startsWith(mainUrl)) continue
+            if (candidate == data) continue
             if (candidate.contains(".m3u8", ignoreCase = true) || candidate.contains(".vtt", ignoreCase = true)) continue
             try {
                 val extracted = loadExtractor(candidate, data, subtitleCallback, callback)
