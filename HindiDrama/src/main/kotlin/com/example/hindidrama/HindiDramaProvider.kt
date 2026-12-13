@@ -19,6 +19,7 @@ import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.newExtractorLink
+import com.lagradost.cloudstream3.utils.loadExtractor
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 
@@ -45,10 +46,11 @@ class HindiDramaProvider : MainAPI() {
 
     override val mainPage = mainPageOf(
         "$mainUrl/" to "Latest Dramas",
-        "$mainUrl/category/korean/" to "Korean Dramas",
-        "$mainUrl/category/chinese/" to "Chinese Dramas",
-        "$mainUrl/category/japanese/" to "Japanese Dramas",
-        "$mainUrl/category/indian/" to "Indian Dramas"
+        "$mainUrl/korean" to "Korean Dramas",
+        "$mainUrl/chinese" to "Chinese Dramas",
+        "$mainUrl/japanese" to "Japanese Dramas",
+        "$mainUrl/indian" to "Indian Dramas",
+        "$mainUrl/trending" to "Trending Dramas"
     )
 
     private fun resolveUrl(raw: String?, base: String = mainUrl): String? {
@@ -158,78 +160,80 @@ class HindiDramaProvider : MainAPI() {
             .toList()
     }
 
+    private fun isDramaDetailUrl(url: String): Boolean {
+        val path = url.removePrefix(mainUrl).substringBefore('?').trimEnd('/')
+        return path.startsWith("/hindi-dubbed-online/")
+    }
+
     private fun extractSearchItems(doc: org.jsoup.nodes.Document, queryFilter: String? = null): List<SearchResponse> {
-        val containers = doc.select("article, .post, .item, .movie-item, .drama-item, .search-item, .result-item, .box, .card, .thumb")
-        val parsedCards = containers.mapNotNull { el ->
-            val linkEl = el.selectFirst("a[href]") ?: return@mapNotNull null
-            val href = resolveUrl(linkEl.attr("href")) ?: return@mapNotNull null
-            if (href.trimEnd('/') == mainUrl.trimEnd('/')) return@mapNotNull null
+        val query = queryFilter?.trim()?.lowercase().orEmpty()
+        val seen = linkedSetOf<String>()
+        val results = mutableListOf<SearchResponse>()
 
-            val headingText = el.selectFirst("h1, h2, h3, h4, .title, .entry-title, .name")?.text()?.trim().orEmpty()
-            val title = headingText.ifEmpty {
-                linkEl.attr("title").trim().ifEmpty { linkEl.text().trim() }
+        // HindiDrama's current pages use /hindi-dubbed-online/<slug> for drama detail pages.
+        // Do not use broad ".box" selectors: on the homepage those can match the Top 10
+        // widget and hide the Latest Added section.
+        doc.select("a[href]").forEach { link ->
+            val href = resolveUrl(link.attr("href")) ?: return@forEach
+            if (!isDramaDetailUrl(href)) return@forEach
+            if (!seen.add(href.substringBefore('?').trimEnd('/'))) return@forEach
+
+            var card: org.jsoup.nodes.Element? = link
+            var poster: String? = null
+            var title = ""
+            repeat(7) {
+                val current = card ?: return@repeat
+                if (poster.isNullOrBlank()) {
+                    val img = current.selectFirst("img")
+                    val raw = img?.attr("data-src")?.takeIf { it.isNotBlank() }
+                        ?: img?.attr("data-lazy-src")?.takeIf { it.isNotBlank() }
+                        ?: img?.attr("src")?.takeIf { it.isNotBlank() }
+                    poster = resolveUrl(raw)
+                    if (title.isBlank()) title = img?.attr("alt")?.trim().orEmpty()
+                }
+                if (title.isBlank()) {
+                    title = current.selectFirst("h3, h4, [class*=drama-title], [class*=movie-title]")
+                        ?.text()?.trim().orEmpty()
+                }
+                card = current.parent()
             }
-            if (title.isBlank() || title.length < 2) return@mapNotNull null
 
-            val imgEl = el.selectFirst("img")
-            val rawPoster = imgEl?.attr("data-src")?.takeIf { it.isNotBlank() }
-                ?: imgEl?.attr("data-lazy-src")?.takeIf { it.isNotBlank() }
-                ?: imgEl?.attr("src")
-            val poster = resolveUrl(rawPoster)
+            if (title.isBlank()) title = link.attr("title").trim()
+            if (title.isBlank()) title = link.text().trim()
+            if (title.isBlank() || title.length < 2) {
+                title = href.substringBefore('?').trimEnd('/').substringAfterLast('/')
+                    .replace('-', ' ').replace(Regex("\\bs0?1\\b"), "")
+                    .replace(Regex("\\s+"), " ").trim()
+            }
+            // Avoid adding navigation, category labels or generic links.
+            if (title.length < 2 || title.equals("Home", true) || title.equals("All Drama", true)) return@forEach
+            if (query.isNotEmpty() && !title.lowercase().contains(query)) return@forEach
 
-            newTvSeriesSearchResponse(title, href, TvType.AsianDrama) {
+            results.add(newTvSeriesSearchResponse(title, href, TvType.AsianDrama) {
                 posterUrl = poster
-            }
-        }.distinctBy { it.url }
-
-        if (parsedCards.isNotEmpty()) return parsedCards
-
-        val baseHost = mainUrl.removePrefix("https://").removePrefix("http://").substringBefore("/")
-        val fallbackLinks = doc.select("a[href]").mapNotNull { a ->
-            val href = resolveUrl(a.attr("href")) ?: return@mapNotNull null
-            if (!href.contains(baseHost, ignoreCase = true)) return@mapNotNull null
-            if (href.contains("/category/") || href.contains("/tag/") || href.contains("/page/") || href.contains("/wp-")) {
-                return@mapNotNull null
-            }
-            val title = a.attr("title").trim().ifEmpty { a.text().trim() }
-            if (title.isBlank() || title.length < 3) return@mapNotNull null
-
-            val imgEl = a.selectFirst("img")
-            val rawPoster = imgEl?.attr("data-src")?.takeIf { it.isNotBlank() } ?: imgEl?.attr("src")
-            val poster = resolveUrl(rawPoster)
-
-            newTvSeriesSearchResponse(title, href, TvType.AsianDrama) {
-                posterUrl = poster
-            }
-        }.distinctBy { it.url }
-
-        val q = queryFilter?.trim()?.lowercase().orEmpty()
-        if (q.isNotEmpty()) {
-            val matched = fallbackLinks.filter { it.name.lowercase().contains(q) }
-            if (matched.isNotEmpty()) return matched.take(40)
+            })
         }
-        return fallbackLinks.take(40)
+
+        return results
     }
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val base = request.data.trimEnd('/')
         val targetUrl = if (page <= 1) "$base/" else "$base/page/$page/"
-        val doc = try {
-            app.get(targetUrl, headers = defaultHeaders).document
-        } catch (_: Exception) {
-            app.get(request.data, headers = defaultHeaders).document
-        }
+        val doc = app.get(targetUrl, headers = defaultHeaders).document
         val items = extractSearchItems(doc)
         return newHomePageResponse(HomePageList(request.name, items), hasNext = items.isNotEmpty())
     }
 
     override suspend fun search(query: String): List<SearchResponse> {
-        val encoded = URLEncoder.encode(query, StandardCharsets.UTF_8.toString())
+        if (query.isBlank()) return emptyList()
+        val encoded = URLEncoder.encode(query.trim(), StandardCharsets.UTF_8.toString())
         val searchUrls = listOf(
             "$mainUrl/?s=$encoded",
-            "$mainUrl/?search=$encoded",
+            "$mainUrl/?q=$encoded",
+            "$mainUrl/search/?q=$encoded",
             "$mainUrl/search/$encoded/"
-        )
+        ).distinct()
 
         for (searchUrl in searchUrls) {
             try {
@@ -237,52 +241,45 @@ class HindiDramaProvider : MainAPI() {
                 val items = extractSearchItems(doc, query)
                 if (items.isNotEmpty()) return items
             } catch (_: Exception) {
+                // Try the next common search route.
             }
         }
-
-        return try {
-            val homeDoc = app.get("$mainUrl/", headers = defaultHeaders).document
-            extractSearchItems(homeDoc, query)
-        } catch (_: Exception) {
-            emptyList()
-        }
+        return emptyList()
     }
 
     override suspend fun load(url: String): LoadResponse {
         val doc = app.get(url, headers = defaultHeaders).document
-        val title = doc.selectFirst("h1, .entry-title, .post-title")?.text()?.trim()?.ifBlank { null } ?: "HindiDrama"
+        val title = doc.selectFirst("h1")?.text()?.trim()?.ifBlank { null }
+            ?: doc.selectFirst("meta[property=og:title]")?.attr("content")?.trim()?.ifBlank { null }
+            ?: "HindiDrama"
         val ogImage = doc.selectFirst("meta[property=og:image]")?.attr("content")
-        val fallbackImg = doc.selectFirst(".poster img, .thumb img, article img, img")?.attr("src")
+        val fallbackImg = doc.selectFirst("img[alt], img")?.let {
+            it.attr("data-src").ifBlank { it.attr("src") }
+        }
         val poster = resolveUrl(ogImage?.takeIf { it.isNotBlank() } ?: fallbackImg)
-
         val ogDesc = doc.selectFirst("meta[property=og:description]")?.attr("content")?.trim()
-        val fallbackDesc = doc.selectFirst(".entry-content p, .description p, .synopsis, p")?.text()?.trim()
+        val fallbackDesc = doc.selectFirst("meta[name=description]")?.attr("content")?.trim()
+            ?: doc.selectFirst("main p, article p, p")?.text()?.trim()
         val plot = ogDesc?.takeIf { it.isNotBlank() } ?: fallbackDesc
 
+        // Current site episode pages use /hindi-dubbed/<episode-slug>; the drama page
+        // lists every episode as a link, not necessarily as an anchor containing "episode".
         val episodeLinks = doc.select("a[href]").mapNotNull { a ->
             val epUrl = resolveUrl(a.attr("href")) ?: return@mapNotNull null
-            val epText = a.text().trim()
-            val isEpisode = epUrl != url && (
-                epText.contains("episode", ignoreCase = true) ||
-                    epText.contains("ep", ignoreCase = true) ||
-                    epText.contains("watch", ignoreCase = true) ||
-                    epUrl.contains("episode", ignoreCase = true) ||
-                    epUrl.contains("watch-", ignoreCase = true) ||
-                    epUrl.contains("ep-", ignoreCase = true)
-                )
-            if (isEpisode) {
-                newEpisode(epUrl).apply {
-                    name = epText.ifBlank { "Episode" }
-                }
-            } else {
-                null
+            val path = epUrl.removePrefix(mainUrl).substringBefore('?')
+            if (!path.startsWith("/hindi-dubbed/") || epUrl.trimEnd('/') == url.trimEnd('/')) {
+                return@mapNotNull null
             }
+            val epText = a.text().trim()
+            val slugEpisode = Regex("""(?i)(?:-e|episode-?)(\d+)""").find(path)?.groupValues?.getOrNull(1)
+            val episodeName = epText.takeIf { it.isNotBlank() }
+                ?: slugEpisode?.let { "Episode $it" } ?: "Episode"
+            newEpisode(epUrl).apply { name = episodeName }
         }.distinctBy { it.data }
 
         val episodes = episodeLinks.ifEmpty {
             listOf(newEpisode(url).apply { name = "Watch" })
         }
-
         return newTvSeriesLoadResponse(title, url, TvType.AsianDrama, episodes) {
             posterUrl = poster
             this.plot = plot
@@ -347,7 +344,10 @@ class HindiDramaProvider : MainAPI() {
         val doc = res.document
         val rawHtml = res.text
 
-        val initialCandidates = collectCandidateUrls(doc, rawHtml, data)
+        val initialCandidates = (collectCandidateUrls(doc, rawHtml, data) +
+            doc.select("iframe[src], video[src], source[src]").mapNotNull {
+                resolveUrl(it.attr("src"), data)
+            }).distinct()
         val extraPlayerPages = initialCandidates.filter { candidate ->
             !candidate.contains(".m3u8", ignoreCase = true) &&
                 !candidate.contains("/hls", ignoreCase = true) &&
@@ -454,6 +454,19 @@ class HindiDramaProvider : MainAPI() {
             }
         }
 
+        // Delegate supported third-party embed pages to CloudStream's extractor registry.
+        // The site's player may change domains; hard-coded host matching alone is brittle.
+        val delegated = (initialCandidates + extraPlayerPages).distinct()
+        for (candidate in delegated) {
+            if (candidate == data || candidate.startsWith(mainUrl)) continue
+            if (candidate.contains(".m3u8", ignoreCase = true) || candidate.contains(".vtt", ignoreCase = true)) continue
+            try {
+                val extracted = loadExtractor(candidate, data, subtitleCallback, callback)
+                foundAny = foundAny || extracted
+            } catch (_: Exception) {
+                // Unsupported embed: keep trying the remaining candidates.
+            }
+        }
         return foundAny
     }
 }
