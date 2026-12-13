@@ -1,10 +1,10 @@
 [
     {
         "iconUrl": "https://hindidrama.net/favicon.ico",
-        "fileHash": "sha256-198be28e2b39a1a6cda384780fc4955f7585de9c9530abaf7b5ddeabf3e916aa",
+        "fileHash": "sha256-19a0c13ee303998c8dd0667351c5059465c9b6023e0355e08f87bb40d78b691b",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/rabeeltabassum-dotcom/hindidrama-cloudstream",
-        "fileSize": 25209,
+        "fileSize": 25366,
         "status": 1,
         "language": "hi",
         "authors": [
