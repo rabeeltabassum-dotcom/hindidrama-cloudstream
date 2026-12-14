@@ -1,4 +1,4 @@
-version = 1
+version = 2
 
 android {
     namespace = "com.example.tapmad"
@@ -6,9 +6,9 @@ android {
 
 cloudstream {
     language = "ur"
-    description = "Tapmad official free-content directory (opens Tapmad website; no in-app playback)"
+    description = "Tapmad official section directory: Movies, Entertainment, Live TV and Live Events. Free availability is checked on Tapmad; playback uses Tapmad's official player."
     authors = listOf("rabeeltabassum-dotcom")
-    status = 1
+    status = 3
     tvTypes = listOf("Movie", "Live")
     iconUrl = "https://www.tapmad.com/favicon.ico"
 }
