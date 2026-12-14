@@ -425,8 +425,39 @@ class HindiDramaProvider : MainAPI() {
 
         for (subPageUrl in extraPlayerPages) {
             try {
-                val subRes = app.get(subPageUrl, headers = defaultHeaders)
-                allEmbeds.addAll(collectCandidateUrls(subRes.document, subRes.text, subPageUrl))
+                val subRes = app.get(
+                    subPageUrl,
+                    headers = defaultHeaders + mapOf("Referer" to data)
+                )
+                val subDoc = subRes.document
+                // Server selectors on tvshow_srv are not always anchors: some site
+                // versions put the target in button/input/select data attributes.
+                val serverControls = subDoc.select(
+                    "a[href], button, input, option, [data-href], [data-url], [data-src], [data-link], [data-embed], [data-iframe], [onclick]"
+                ).mapNotNull { control ->
+                    val raw = sequenceOf(
+                        control.attr("data-href"),
+                        control.attr("data-url"),
+                        control.attr("data-link"),
+                        control.attr("data-embed"),
+                        control.attr("data-iframe"),
+                        control.attr("data-src"),
+                        control.attr("href"),
+                        control.attr("value"),
+                        control.attr("src")
+                    ).firstOrNull { value ->
+                        value.isNotBlank() && (
+                            value.startsWith("http", true) ||
+                            value.startsWith("/") ||
+                            value.contains(".php", true) ||
+                            value.contains("/e/", true) ||
+                            value.contains("/embed/", true)
+                        )
+                    }
+                    resolveUrl(raw, subPageUrl)
+                }
+                allEmbeds.addAll(serverControls)
+                allEmbeds.addAll(collectCandidateUrls(subDoc, subRes.text, subPageUrl))
             } catch (_: Exception) {
             }
         }
@@ -447,11 +478,12 @@ class HindiDramaProvider : MainAPI() {
                 val useLuluHeaders = embedUrl.contains("luplaylu", ignoreCase = true) || embedUrl.contains("lulu", ignoreCase = true)
                 val refHeader = if (useLuluHeaders) "https://luplaylu.com/" else data
                 val origHeader = if (useLuluHeaders) "https://luplaylu.com" else mainUrl
-                val label = if (useLuluHeaders) "$name LuPlayLu Server $serverIndex" else "$name Server $serverIndex HLS"
+                val hostLabel = try { java.net.URI(embedUrl).host?.removePrefix("www.") ?: "HLS" } catch (_: Exception) { "HLS" }
+                val label = "$name $hostLabel Server $serverIndex"
 
                 callback(
                     newExtractorLink(
-                        source = if (useLuluHeaders) "$name LuPlayLu" else name,
+                        source = "$name $hostLabel",
                         name = label,
                         url = embedUrl,
                         type = ExtractorLinkType.M3U8
