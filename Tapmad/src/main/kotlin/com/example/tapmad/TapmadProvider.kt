@@ -25,7 +25,8 @@ class TapmadProvider : MainAPI() {
         Section("Movies", "$mainUrl/entertainment/movies", TvType.Movie),
         Section("Shows · Must-Watch Dramas · Originals · Urdu Dubbed", "$mainUrl/entertainment/shows", TvType.TvSeries),
         Section("Kids", "$mainUrl/entertainment/kids", TvType.TvSeries),
-        Section("Live TV", "$mainUrl/live", TvType.Live),
+        Section("Live TV · Channels", "$mainUrl/more/pakistani-interests/69/1", TvType.Live),
+        Section("Live TV · All", "$mainUrl/live", TvType.Live),
         Section("Sports & Live Events", "$mainUrl/sports", TvType.Live)
     )
 
@@ -50,7 +51,7 @@ class TapmadProvider : MainAPI() {
     private fun inferType(url: String, fallback: TvType): TvType {
         val path = url.lowercase()
         return when {
-            path.contains("live") || path.contains("channel") || path.contains("sports") || path.contains("sport") || path.contains("watch/") -> TvType.Live
+            path.contains("live") || path.contains("channel") || path.contains("sports") || path.contains("sport") -> TvType.Live
             path.contains("drama") || path.contains("show") || path.contains("series") || path.contains("episode") || path.contains("kids") -> TvType.TvSeries
             path.contains("movie") || path.contains("film") -> TvType.Movie
             else -> fallback
@@ -156,7 +157,7 @@ class TapmadProvider : MainAPI() {
         val discovered = doc.select("a[href]").mapNotNull { anchor ->
             val url = absoluteUrl(anchor.attr("href"), section.url) ?: return@mapNotNull null
             val path = URI(url).path.orEmpty().lowercase()
-            val relevant = listOf("entertain", "movie", "drama", "show", "series", "live", "sport", "channel", "kids", "music", "reel")
+            val relevant = listOf("entertain", "movie", "drama", "show", "series", "live", "sport", "channel", "kids", "music", "reel", "interest", "pakistani")
                 .any { path.contains(it) }
             if (!relevant || url.trimEnd('/') == section.url.trimEnd('/') ||
                 sections.any { it.url.trimEnd('/') == url.trimEnd('/') }) null else url
@@ -211,16 +212,39 @@ class TapmadProvider : MainAPI() {
             ?: page?.title()?.takeIf { it.isNotBlank() } ?: "Tapmad"
         val poster = page?.selectFirst("meta[property=og:image]")?.attr("content")?.takeIf { it.isNotBlank() }
         val description = page?.selectFirst("meta[name=description]")?.attr("content").orEmpty()
-        val type = inferType(url, TvType.Movie)
-        return when (type) {
-            TvType.TvSeries -> newTvSeriesLoadResponse(title, url, TvType.TvSeries, emptyList()) {
+
+        // Tapmad uses /watch/ for both movies and channel/show detail pages.
+        // Do not classify every /watch/ URL as Live; use page evidence instead.
+        val episodeRows = linkedMapOf<String, Episode>()
+        page?.select("a[href]")?.forEach { anchor ->
+            val href = absoluteUrl(anchor.attr("href"), url) ?: return@forEach
+            if (href.trimEnd('/') == url.trimEnd('/')) return@forEach
+            val label = sequenceOf(anchor.text(), anchor.attr("title"), anchor.selectFirst("img")?.attr("alt").orEmpty())
+                .map { it.trim().replace(Regex("\\s+"), " ") }
+                .firstOrNull { it.isNotBlank() } ?: return@forEach
+            val path = URI(href).path.orEmpty().lowercase()
+            val episodeMatch = Regex("(?i)(?:episode|ep)[\\s._-]*(\\d+)").find(label)
+                ?: Regex("(?i)(?:episode|ep)[\\s._-]*(\\d+)").find(path)
+            if (episodeMatch != null || path.contains("/episode/")) {
+                val number = episodeMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
+                episodeRows[href] = Episode(data = href, name = label, episode = number)
+            }
+        }
+
+        val pageText = page?.text().orEmpty()
+        val isChannel = url.contains("pakistani-interests", true) ||
+            pageText.contains("TV channel", true) ||
+            pageText.contains("broadcasting from", true)
+        if (episodeRows.isNotEmpty()) {
+            return newTvSeriesLoadResponse(title, url, TvType.TvSeries, episodeRows.values.toList()) {
                 plot = description
                 posterUrl = poster
             }
-            else -> newMovieLoadResponse(title, url, type, url) {
-                plot = description
-                posterUrl = poster
-            }
+        }
+        val type = if (isChannel) TvType.Live else inferType(url, TvType.Movie)
+        return newMovieLoadResponse(title, url, type, url) {
+            plot = description
+            posterUrl = poster
         }
     }
 
