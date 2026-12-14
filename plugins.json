@@ -22,10 +22,10 @@
     },
     {
         "iconUrl": "https://www.tapmad.com/favicon.ico",
-        "fileHash": "sha256-c913b359e98d202760b7a3345bcbc8c706efb99ce82e734ea5456f52ad7928f2",
+        "fileHash": "sha256-a493ae999c6120216d6e0d87221b382cd3802c4b9693b2130e76f87a0c5ddcc4",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/rabeeltabassum-dotcom/hindidrama-cloudstream",
-        "fileSize": 19183,
+        "fileSize": 20635,
         "status": 3,
         "language": "ur",
         "authors": [
@@ -36,9 +36,9 @@
             "TvSeries",
             "Live"
         ],
-        "version": 9,
+        "version": 12,
         "internalName": "Tapmad",
-        "description": "Tapmad website categories: Home, Movies, Shows, Kids, Live TV and Sports. Parses visible public category headings and catalog links without subscription-tier filtering. Playback remains in Tapmad's official player.",
+        "description": "Tapmad website categories: Home, Movies, Shows, Kids, Live TV and Sports. Parses visible categories and episode links without subscription-tier filtering. Playback remains subject to Tapmad's official access controls.",
         "url": "https://raw.githubusercontent.com/rabeeltabassum-dotcom/hindidrama-cloudstream/builds/Tapmad.cs3",
         "name": "Tapmad"
     }
