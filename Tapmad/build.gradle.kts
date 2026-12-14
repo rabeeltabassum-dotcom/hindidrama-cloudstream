@@ -1,4 +1,4 @@
-version = 5
+version = 6
 
 android {
     namespace = "com.example.tapmad"
@@ -6,7 +6,7 @@ android {
 
 cloudstream {
     language = "ur"
-    description = "Tapmad corrected public catalog routes and free-only title search for explicitly free-labelled Movies, Entertainment, Live TV and Live Events. Playback remains in Tapmad's official player."
+    description = "Tapmad free-only catalog parser supports section-level FREE headings and text-only cards across Movies, Entertainment, Live TV and Live Events. Playback remains in Tapmad's official player."
     authors = listOf("rabeeltabassum-dotcom")
     status = 3
     tvTypes = listOf("Movie", "TvSeries", "Live")
