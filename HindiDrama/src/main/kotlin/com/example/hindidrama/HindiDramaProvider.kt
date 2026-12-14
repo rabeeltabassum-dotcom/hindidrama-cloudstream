@@ -374,12 +374,12 @@ class HindiDramaProvider : MainAPI() {
                     candidate.contains("embed", ignoreCase = true) ||
                         candidate.contains("player", ignoreCase = true) ||
                         candidate.contains("server", ignoreCase = true) ||
-                        candidate.contains("watch", ignoreCase = true) ||
-                        candidate.contains("episode", ignoreCase = true) ||
                         candidate.contains("ajax", ignoreCase = true)
                     )
         }
-        val extraPlayerPages = (iframePages + keywordPlayerPages).distinct().take(12)
+        // Avoid fetching ordinary episode/watch navigation URLs as iframes. Those
+        // sequential requests were adding 10-30 seconds without finding streams.
+        val extraPlayerPages = (iframePages + keywordPlayerPages).distinct().take(5)
 
         // HindiDrama keeps the actual alternative host links on a separate
         // /download/tvshow_srv page. Follow that page before trying extractors.
@@ -397,8 +397,19 @@ class HindiDramaProvider : MainAPI() {
                     downloadPageUrl,
                     headers = defaultHeaders + mapOf("Referer" to data)
                 )
+                val downloadDoc = downloadRes.document
+                // The download page exposes the real alternatives as separate anchors
+                // (Main Download, Byse, LuluStream). Collect these explicitly first,
+                // including lazy/data attributes used by some page variants.
+                val serverEntries = downloadDoc.select("a[href], a[data-href], a[data-url], [onclick]").mapNotNull { entry ->
+                    val raw = entry.attr("data-href").ifBlank {
+                        entry.attr("data-url").ifBlank { entry.attr("href") }
+                    }
+                    resolveUrl(raw, downloadPageUrl)
+                }
+                allEmbeds.addAll(serverEntries)
                 allEmbeds.addAll(
-                    collectCandidateUrls(downloadRes.document, downloadRes.text, downloadPageUrl)
+                    collectCandidateUrls(downloadDoc, downloadRes.text, downloadPageUrl)
                 )
             } catch (_: Exception) {
                 // Continue with iframe and other player candidates if the server list is unavailable.
@@ -498,7 +509,17 @@ class HindiDramaProvider : MainAPI() {
         // The site's player may change domains; hard-coded host matching alone is brittle.
         // Delegate discovered nested embeds too; same-origin player routes may themselves
         // be supported by an extractor or expose another provider-specific player layer.
-        val delegated = allEmbeds.distinct()
+        // Try the site's explicit server buttons before generic player candidates.
+        // This preserves the alternate Byse/Lulu routes instead of letting a single
+        // VidHide HLS URL become the only visible source.
+        val delegated = allEmbeds.distinct().sortedBy { candidate ->
+            when {
+                candidate.contains("byse", ignoreCase = true) -> 0
+                candidate.contains("lulu", ignoreCase = true) || candidate.contains("luplaylu", ignoreCase = true) -> 1
+                candidate.contains("filedot", ignoreCase = true) -> 2
+                else -> 3
+            }
+        }
         for (candidate in delegated) {
             if (candidate == data) continue
             if (candidate.contains(".m3u8", ignoreCase = true) || candidate.contains(".vtt", ignoreCase = true)) continue
