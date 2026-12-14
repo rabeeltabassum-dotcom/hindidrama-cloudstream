@@ -20,7 +20,11 @@ import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import com.lagradost.cloudstream3.utils.loadExtractor
-import kotlinx.coroutines.Dispatchers\nimport kotlinx.coroutines.async\nimport kotlinx.coroutines.awaitAll\nimport kotlinx.coroutines.coroutineScope\nimport java.net.URLEncoder
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 
 class HindiDramaProvider : MainAPI() {
@@ -115,7 +119,8 @@ class HindiDramaProvider : MainAPI() {
                 unpackedParts.add(result)
             }
         }
-        return unpackedParts.joinToString("\n")
+        return unpackedParts.joinToString("
+")
     }
 
     private fun extractM3u8AndHlsUrls(content: String, base: String = mainUrl): List<String> {
@@ -320,12 +325,15 @@ class HindiDramaProvider : MainAPI() {
 
         val combined = buildString {
             append(html)
-            append('\n')
+            append('
+')
             append(unpackEvalScripts(html))
-            append('\n')
+            append('
+')
             decodeBase64Candidates(html).forEach {
                 append(it)
-                append('\n')
+                append('
+')
             }
         }.replace("\\/", "/")
 
@@ -512,12 +520,15 @@ class HindiDramaProvider : MainAPI() {
 
                 val decodedPlayer = buildString {
                     append(playerHtml)
-                    append('\n')
+                    append('
+')
                     append(unpackEvalScripts(playerHtml))
-                    append('\n')
+                    append('
+')
                     decodeBase64Candidates(playerHtml).forEach {
                         append(it)
-                        append('\n')
+                        append('
+')
                     }
                 }
 
