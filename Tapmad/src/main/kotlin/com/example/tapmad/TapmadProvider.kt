@@ -487,7 +487,7 @@ class TapmadProvider : MainAPI() {
                 resolveHttp(script.attr("src"), data)
             }?.distinct()?.take(6).orEmpty()
             val playerConfigPattern = Regex(
-                """(?i)["'](?:src|file|url|hls|dash|stream|video|manifest|playback_url|stream_url|video_url)["']\\s*[:=]\\s*["']([^"']+)["']"""
+                """(?i)["'](?:src|file|url|hls|dash|stream|video|manifest|playback_url|stream_url|video_url)["']\s*[:=]\s*["']([^"']+)["']"""
             )
             val scriptBodies = mutableListOf<String>()
             page?.select("script:not([src])")?.forEach { script ->
@@ -513,7 +513,7 @@ class TapmadProvider : MainAPI() {
                     }
                 }
                 Regex(
-                    """https?://[^"'\\s<>]+?\\.(?:mp4|m3u8|mpd|mkv|webm|mov|m4v)(?:\\?[^"'\\s<>]*)?""",
+                    """https?://[^"'\s<>]+?\.(?:mp4|m3u8|mpd|mkv|webm|mov|m4v)(?:\?[^"'\s<>]*)?""",
                     RegexOption.IGNORE_CASE
                 ).findAll(normalized).forEach { match ->
                     mediaCandidates.add(match.value.trimEnd(',', ';', ')', ']'))
