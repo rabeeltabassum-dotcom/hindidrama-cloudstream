@@ -19,5 +19,26 @@
         "description": "HindiDrama K-Drama & Asian Drama plugin",
         "url": "https://raw.githubusercontent.com/rabeeltabassum-dotcom/hindidrama-cloudstream/builds/HindiDrama.cs3",
         "name": "HindiDrama"
+    },
+    {
+        "iconUrl": "https://www.tapmad.com/favicon.ico",
+        "fileHash": "sha256-3975bbaf783c4d481f2504da79169c15aa1124385368ee4d471debe704a84930",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/rabeeltabassum-dotcom/hindidrama-cloudstream",
+        "fileSize": 7642,
+        "status": 1,
+        "language": "ur",
+        "authors": [
+            "rabeeltabassum-dotcom"
+        ],
+        "tvTypes": [
+            "Movie",
+            "Live"
+        ],
+        "version": 1,
+        "internalName": "Tapmad",
+        "description": "Tapmad official free-content directory (opens Tapmad website; no in-app playback)",
+        "url": "https://raw.githubusercontent.com/rabeeltabassum-dotcom/hindidrama-cloudstream/builds/Tapmad.cs3",
+        "name": "Tapmad"
     }
 ]
