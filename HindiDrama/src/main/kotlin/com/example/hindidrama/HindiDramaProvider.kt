@@ -54,7 +54,7 @@ class HindiDramaProvider : MainAPI() {
     )
 
     private fun resolveUrl(raw: String?, base: String = mainUrl): String? {
-        val trimmed = raw?.trim()?.replace("\\\\/", "/")?.trim('"', '\'', '\\\\', '(', ')') ?: return null
+        val trimmed = raw?.trim()?.replace("\\/", "/")?.trim('"', '\'', '\\', '(', ')') ?: return null
         if (trimmed.isEmpty() || trimmed.startsWith("about:") || trimmed.startsWith("javascript:")) return null
         return try {
             // Resolve against the actual page URL, not just the site origin.
