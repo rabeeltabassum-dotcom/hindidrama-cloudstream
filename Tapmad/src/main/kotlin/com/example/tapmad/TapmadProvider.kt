@@ -2,107 +2,183 @@ package com.example.tapmad
 
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.ExtractorLink
+import org.jsoup.nodes.Element
+import java.net.URI
 
 /**
- * Official-site directory for Tapmad sections.
+ * Tapmad public-page catalog adapter.
  *
- * This provider deliberately does not scrape undocumented APIs or extract protected
- * media URLs. Tapmad decides which titles are free and handles playback on its site.
+ * Reads only public category/detail HTML pages and only lists cards explicitly
+ * marked as free. It does not call undocumented APIs, copy media URLs, or bypass
+ * Tapmad's player/access controls.
  */
 class TapmadProvider : MainAPI() {
     override var mainUrl = "https://www.tapmad.com"
     override var name = "Tapmad Free"
     override var lang = "ur"
     override val hasMainPage = true
-    override val supportedTypes = setOf(TvType.Movie, TvType.Live)
+    override val supportedTypes = setOf(TvType.Movie, TvType.TvSeries, TvType.Live)
 
     private data class Section(
         val title: String,
         val url: String,
-        val keywords: List<String>,
-        val description: String
+        val type: TvType
     )
 
     private val sections = listOf(
-        Section(
-            "Tapmad Movies",
-            "$mainUrl/entertainment/movies",
-            listOf("movie", "movies", "film", "films"),
-            "Official Tapmad movies page. Check the Free label on Tapmad; paid titles are not represented as free here."
-        ),
-        Section(
-            "Tapmad Entertainment",
-            "$mainUrl/entertainment",
-            listOf("entertainment", "drama", "dramas", "show", "shows"),
-            "Official Tapmad entertainment page. Free availability is determined by Tapmad."
-        ),
-        Section(
-            "Tapmad Live TV",
-            "$mainUrl/live-tv",
-            listOf("live", "tv", "channel", "channels", "live tv"),
-            "Official Tapmad live TV page. Check Tapmad for free channel availability."
-        ),
-        Section(
-            "Tapmad Live Events",
-            "$mainUrl/sports",
-            listOf("sport", "sports", "event", "events", "live event"),
-            "Official Tapmad sports and live events page. Paid events are not advertised as free."
-        )
+        Section("Free Movies", "$mainUrl/entertainment/movies", TvType.Movie),
+        Section("Free Entertainment", "$mainUrl/entertainment", TvType.TvSeries),
+        Section("Free Live TV", "$mainUrl/live-tv", TvType.Live),
+        Section("Free Live Events", "$mainUrl/sports", TvType.Live)
+    )
+
+    private val requestHeaders = mapOf(
+        "User-Agent" to "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36",
+        "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language" to "en-US,en;q=0.9",
+        "Referer" to "$mainUrl/"
     )
 
     override val mainPage = mainPageOf(
-        "$mainUrl/entertainment/movies" to "Movies",
-        "$mainUrl/entertainment" to "Entertainment",
-        "$mainUrl/live-tv" to "Live TV",
-        "$mainUrl/sports" to "Live Events"
+        sections[0].url to sections[0].title,
+        sections[1].url to sections[1].title,
+        sections[2].url to sections[2].title,
+        sections[3].url to sections[3].title
     )
 
-    override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
-        // Respect the selected homepage section instead of returning the same four
-        // unrelated directory cards for every tab.
-        val selected = sections.firstOrNull { it.url == request.data }
-        val items = if (selected != null) {
-            listOf(selected)
-        } else {
-            sections
-        }.map { section ->
-            newMovieSearchResponse(section.title, section.url, TvType.Movie) {
-                posterUrl = "$mainUrl/favicon.ico"
+    private fun absoluteUrl(raw: String, base: String): String? {
+        if (raw.isBlank() || raw.startsWith("javascript:", true) || raw.startsWith("data:", true)) return null
+        return try {
+            URI(base).resolve(raw).toString().takeIf {
+                it.startsWith("https://www.tapmad.com/") || it == "https://www.tapmad.com"
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun Element.cardContext(): String {
+        val parts = mutableListOf<String>()
+        var node: Element? = this
+        repeat(5) {
+            val current = node ?: return@repeat
+            parts += current.text()
+            listOf("class", "aria-label", "data-plan", "data-access", "data-content-type", "title")
+                .forEach { key -> parts += current.attr(key) }
+            node = current.parent()
+        }
+        return parts.joinToString(" ").lowercase()
+    }
+
+    private fun isExplicitlyFree(context: String): Boolean {
+        val paid = Regex("\\b(premium|subscribe|subscription|paid|locked|vip|rent|buy now)\\b", RegexOption.IGNORE_CASE)
+        if (paid.containsMatchIn(context)) return false
+        return Regex("\\b(free|watch free|free to watch|free content|free episode|free live)\\b", RegexOption.IGNORE_CASE)
+            .containsMatchIn(context)
+    }
+
+    private fun extractFreeCards(doc: org.jsoup.nodes.Document, pageUrl: String, type: TvType): List<SearchResponse> {
+        val results = linkedMapOf<String, SearchResponse>()
+        doc.select("a[href]").forEach { anchor ->
+            val href = absoluteUrl(anchor.attr("href"), pageUrl) ?: return@forEach
+            if (href == pageUrl || href.substringBefore('?').trimEnd('/') in sections.map { it.url.trimEnd('/') }) return@forEach
+
+            val image = anchor.selectFirst("img")
+            if (image == null) return@forEach
+            val title = sequenceOf(
+                anchor.attr("title"),
+                image.attr("alt"),
+                anchor.selectFirst("h1,h2,h3,h4,[class*=title]")?.text().orEmpty(),
+                anchor.text()
+            ).map { it.trim() }.firstOrNull { it.length >= 2 } ?: return@forEach
+
+            val context = anchor.cardContext()
+            if (!isExplicitlyFree(context)) return@forEach
+            val key = href.substringBefore('?').trimEnd('/')
+            if (results.containsKey(key)) return@forEach
+
+            results[key] = when (type) {
+                TvType.Live -> newMovieSearchResponse(title, href, TvType.Live)
+                TvType.TvSeries -> newTvSeriesSearchResponse(title, href, TvType.TvSeries)
+                else -> newMovieSearchResponse(title, href, TvType.Movie)
+            }.apply {
+                posterUrl = sequenceOf(
+                    image.attr("data-src"),
+                    image.attr("data-lazy-src"),
+                    image.attr("src")
+                ).mapNotNull { absoluteUrl(it, pageUrl) }.firstOrNull()
             }
         }
+        return results.values.toList()
+    }
 
-        return newHomePageResponse(
-            HomePageList(request.name.ifBlank { "Official Tapmad sections" }, items),
-            hasNext = false
-        )
+    private suspend fun fetchSection(section: Section): List<SearchResponse> {
+        return try {
+            val response = app.get(section.url, headers = requestHeaders)
+            if (!response.isSuccessful) emptyList()
+            else extractFreeCards(response.document, section.url, section.type)
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
+        val selected = sections.firstOrNull { it.url == request.data }
+        if (selected != null) {
+            val items = fetchSection(selected)
+            return newHomePageResponse(
+                HomePageList(selected.title, items),
+                hasNext = false
+            )
+        }
+
+        val rows = sections.map { section ->
+            HomePageList(section.title, fetchSection(section))
+        }
+        return newHomePageResponse(rows, hasNext = false)
     }
 
     override suspend fun search(query: String): List<SearchResponse> {
-        val normalized = query.trim().lowercase()
-        if (normalized.isBlank()) return emptyList()
+        val term = query.trim()
+        if (term.length < 2) return emptyList()
 
-        // This is a section finder, not a fake title search. Do not return a
-        // category for arbitrary movie/show names.
-        return sections.filter { section ->
-            section.keywords.any { keyword ->
-                keyword == normalized || keyword.contains(normalized) || normalized.contains(keyword)
-            }
-        }.map { section ->
-            newMovieSearchResponse(section.title, section.url, TvType.Movie) {
-                posterUrl = "$mainUrl/favicon.ico"
+        val found = linkedMapOf<String, SearchResponse>()
+        sections.forEach { section ->
+            fetchSection(section).forEach { item ->
+                if (item.name.contains(term, ignoreCase = true)) {
+                    val key = item.url.substringBefore('?').trimEnd('/')
+                    found[key] = item
+                }
             }
         }
+        return found.values.toList()
     }
 
     override suspend fun load(url: String): LoadResponse {
         val section = sections.firstOrNull { it.url == url }
-        val title = section?.title ?: "Open Tapmad"
-        val description = section?.description
-            ?: "Official Tapmad page. Check the site for free availability."
+        val page = try {
+            app.get(url, headers = requestHeaders).document
+        } catch (_: Exception) {
+            null
+        }
+        val title = page?.selectFirst("meta[property=og:title]")?.attr("content")
+            ?.takeIf { it.isNotBlank() }
+            ?: page?.title()?.takeIf { it.isNotBlank() }
+            ?: section?.title
+            ?: "Tapmad"
+        val poster = page?.selectFirst("meta[property=og:image]")?.attr("content")
+            ?.takeIf { it.isNotBlank() }
+        val description = page?.selectFirst("meta[name=description]")?.attr("content").orEmpty()
 
-        return newMovieLoadResponse(title, url, TvType.Movie, url) {
-            plot = "$description\n\nTapmad opens and controls its own playback. This plugin does not list paid titles as free or provide third-party stream links."
-            posterUrl = "$mainUrl/favicon.ico"
+        return when (section?.type) {
+            TvType.TvSeries -> newTvSeriesLoadResponse(title, url, TvType.TvSeries, listOf()) {
+                plot = description
+                posterUrl = poster
+            }
+            else -> newMovieLoadResponse(title, url, section?.type ?: TvType.Movie, url) {
+                plot = description
+                posterUrl = poster
+            }
         }
     }
 
@@ -112,8 +188,8 @@ class TapmadProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        // Tapmad playback must use its official player / approved integration.
-        // No undocumented endpoint, DRM bypass, or third-party playlist is used.
+        // Tapmad's official player owns playback. No protected stream extraction
+        // or undocumented player endpoint is used by this catalog-only provider.
         return false
     }
 }
