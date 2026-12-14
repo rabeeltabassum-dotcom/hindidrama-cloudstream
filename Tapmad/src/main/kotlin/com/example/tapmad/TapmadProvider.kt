@@ -354,8 +354,8 @@ class TapmadProvider : MainAPI() {
         }
     }
 
-    // Playback path: direct media URL, then bounded Range sniffing for extensionless media.
-    // Hidden WebView/session-token interception is intentionally not used.
+    // Public playback resolution: direct media, page metadata, server tabs and registered extractors.
+    // This provider does not intercept authenticated WebView cookies or DRM sessions.
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
@@ -363,42 +363,81 @@ class TapmadProvider : MainAPI() {
         callback: (ExtractorLink) -> Unit
     ): Boolean {
         val streamHeaders = headers + mapOf("Referer" to data, "Origin" to mainUrl)
-        val candidates = linkedSetOf<String>()
+        val mediaCandidates = linkedSetOf<String>()
+        val serverCandidates = linkedSetOf<String>()
 
-        fun resolveMediaUrl(raw: String, base: String): String? {
-            if (raw.isBlank() || raw.startsWith("javascript:", true) ||
-                raw.startsWith("data:", true) || raw.startsWith("#")) return null
+        fun resolveHttp(raw: String, base: String): String? {
+            val value = raw.trim().replace("\\/", "/").replace("&amp;", "&")
+            if (value.isBlank() || value.startsWith("javascript:", true) ||
+                value.startsWith("data:", true) || value.startsWith("#")) return null
             return try {
-                URI(base).resolve(raw).toString().substringBefore('#')
+                URI(base).resolve(value).toString().substringBefore('#')
                     .takeIf { it.startsWith("https://") || it.startsWith("http://") }
             } catch (_: Exception) { null }
         }
 
-        // If CloudStream passed a media URL directly, do not fetch it as an HTML page.
-        if (Regex("""(?i)\.(?:mp4|m3u8|mpd)(?:$|[?#])""").containsMatchIn(data)) {
-            candidates.add(data)
+        fun isDirectMedia(url: String): Boolean =
+            Regex("""(?i)\.(?:mp4|m3u8|mpd|mkv|webm|mov|m4v)(?:$|[?#])|videoplayback|/get_file/|mime=video""")
+                .containsMatchIn(url)
+
+        if (isDirectMedia(data)) {
+            mediaCandidates.add(data)
         } else {
             val page = fetchPage(data)
-            page?.select("video[src], source[src], iframe[src]")?.forEach { element ->
-                resolveMediaUrl(element.attr("src"), data)?.let { candidates.add(it) }
+            page?.select("video[src], source[src], iframe[src], iframe[data-src]")?.forEach { element ->
+                val raw = element.attr("src").ifBlank { element.attr("data-src") }
+                resolveHttp(raw, data)?.let { url ->
+                    if (isDirectMedia(url)) mediaCandidates.add(url) else serverCandidates.add(url)
+                }
             }
+
+            // Server tabs commonly expose links via anchors or data-url/data-src attributes.
+            page?.select("a[href], [data-url], [data-src], [data-href]")?.forEach { element ->
+                val label = (element.text() + " " + element.attr("title") + " " +
+                    element.attr("aria-label") + " " + element.className()).lowercase()
+                val raw = sequenceOf(
+                    element.attr("href"), element.attr("data-url"),
+                    element.attr("data-src"), element.attr("data-href")
+                ).firstOrNull { it.isNotBlank() } ?: return@forEach
+                val url = resolveHttp(raw, data) ?: return@forEach
+                if (isDirectMedia(url)) {
+                    mediaCandidates.add(url)
+                } else if (label.contains("server") || label.contains("player") ||
+                    label.contains("watch") || label.contains("play") ||
+                    label.contains("embed") || element.tagName() == "iframe") {
+                    serverCandidates.add(url)
+                }
+            }
+
             val html = page?.html().orEmpty()
                 .replace("\\/", "/")
                 .replace("\\u0026", "&")
                 .replace("&amp;", "&")
+
+            // Pick up public media URLs embedded in page source.
             Regex(
-                """https?://[^"'\s<>]+?\.(?:mp4|m3u8|mpd)(?:\?[^"'\s<>]*)?""",
+                """https?://[^"'\s<>]+?\.(?:mp4|m3u8|mpd|mkv|webm|mov|m4v)(?:\?[^"'\s<>]*)?""",
                 RegexOption.IGNORE_CASE
             ).findAll(html).forEach { match ->
-                candidates.add(match.value.trimEnd(',', ';', ')', ']'))
+                mediaCandidates.add(match.value.trimEnd(',', ';', ')', ']'))
             }
+
+            // Server-tab hrefs may be written in script/data attributes instead of normal anchors.
+            Regex("""["']((?:https?:)?//[^"'\s<>]+|/(?:embed|player|watch|video)/[^"'\s<>]+)["']""")
+                .findAll(html).forEach { match ->
+                    val url = resolveHttp(match.groupValues[1], data) ?: return@forEach
+                    if (!isDirectMedia(url) && !url.contains("doubleclick", true) &&
+                        !url.contains("googlesyndication", true)) serverCandidates.add(url)
+                }
         }
 
         var found = false
-        candidates.forEach { candidate ->
+        mediaCandidates.forEach { candidate ->
             val lower = candidate.substringBefore('?').lowercase()
             when {
-                lower.endsWith(".mp4") -> {
+                lower.endsWith(".mp4") || lower.endsWith(".mkv") ||
+                    lower.endsWith(".webm") || lower.endsWith(".mov") ||
+                    lower.endsWith(".m4v") -> {
                     callback(newExtractorLink("Tapmad", "Tapmad", candidate, ExtractorLinkType.VIDEO) {
                         this.referer = data
                         this.quality = Qualities.Unknown.value
@@ -406,9 +445,7 @@ class TapmadProvider : MainAPI() {
                     })
                     found = true
                 }
-
                 lower.endsWith(".mpd") -> {
-                    // Pass only clear DASH manifests; do not forward DRM/license-protected MPDs.
                     val manifest = try { app.get(candidate, headers = streamHeaders) } catch (_: Exception) { null }
                     val body = manifest?.takeIf { it.isSuccessful }?.text.orEmpty()
                     if (body.contains("<MPD", true) && !body.contains("ContentProtection", true)) {
@@ -420,7 +457,6 @@ class TapmadProvider : MainAPI() {
                         found = true
                     }
                 }
-
                 lower.endsWith(".m3u8") -> {
                     val master = try { app.get(candidate, headers = streamHeaders) } catch (_: Exception) { null }
                     val body = master?.takeIf { it.isSuccessful }?.text.orEmpty()
@@ -430,77 +466,71 @@ class TapmadProvider : MainAPI() {
                             val lines = body.lines()
                             for (i in lines.indices) {
                                 if (!lines[i].startsWith("#EXT-X-STREAM-INF", true)) continue
-                                val uriLine = lines.drop(i + 1)
-                                    .firstOrNull { it.isNotBlank() && !it.trimStart().startsWith("#") }
-                                    ?: continue
-                                try {
-                                    variants.add(URI(candidate).resolve(uriLine.trim()).toString())
-                                } catch (_: Exception) { }
+                                val uri = lines.drop(i + 1).firstOrNull {
+                                    it.isNotBlank() && !it.trimStart().startsWith("#")
+                                } ?: continue
+                                try { variants.add(URI(candidate).resolve(uri.trim()).toString()) }
+                                catch (_: Exception) { }
                             }
                         }
-                        if (variants.isEmpty()) {
-                            callback(newExtractorLink("Tapmad", "Tapmad", candidate, ExtractorLinkType.M3U8) {
+                        val playable = if (variants.isEmpty()) listOf(candidate) else variants.filter { variant ->
+                            val probe = try { app.get(variant, headers = streamHeaders) } catch (_: Exception) { null }
+                            probe?.isSuccessful == true && probe.text.contains("#EXTM3U")
+                        }
+                        playable.forEach { variant ->
+                            callback(newExtractorLink("Tapmad", "Tapmad", variant, ExtractorLinkType.M3U8) {
                                 this.referer = data
                                 this.quality = Qualities.Unknown.value
                                 this.headers = streamHeaders
                             })
                             found = true
-                        } else {
-                            variants.forEach { variant ->
-                                val probe = try { app.get(variant, headers = streamHeaders) } catch (_: Exception) { null }
-                                if (probe?.isSuccessful == true && probe.text.contains("#EXTM3U")) {
-                                    callback(newExtractorLink("Tapmad", "Tapmad", variant, ExtractorLinkType.M3U8) {
-                                        this.referer = data
-                                        this.quality = Qualities.Unknown.value
-                                        this.headers = streamHeaders
-                                    })
-                                    found = true
-                                }
-                            }
-                        }
-                    }
-                }
-
-                else -> {
-                    // Small byte-range probe for extensionless media URLs.
-                    val rangeHeaders = streamHeaders + mapOf("Range" to "bytes=0-2047")
-                    val probe = try { app.get(candidate, headers = rangeHeaders) } catch (_: Exception) { null }
-                    val sample = probe?.takeIf { it.isSuccessful }?.text?.take(4096).orEmpty()
-                    when {
-                        sample.contains("#EXTM3U") -> {
-                            callback(newExtractorLink("Tapmad", "Tapmad", candidate, ExtractorLinkType.M3U8) {
-                                this.referer = data
-                                this.quality = Qualities.Unknown.value
-                                this.headers = streamHeaders
-                            })
-                            found = true
-                        }
-                        sample.contains("<MPD", true) && !sample.contains("ContentProtection", true) -> {
-                            callback(newExtractorLink("Tapmad", "Tapmad", candidate, ExtractorLinkType.DASH) {
-                                this.referer = data
-                                this.quality = Qualities.Unknown.value
-                                this.headers = streamHeaders
-                            })
-                            found = true
-                        }
-                        sample.contains("ftyp") -> {
-                            callback(newExtractorLink("Tapmad", "Tapmad", candidate, ExtractorLinkType.VIDEO) {
-                                this.referer = data
-                                this.quality = Qualities.Unknown.value
-                                this.headers = streamHeaders
-                            })
-                            found = true
-                        }
-                        else -> {
-                            if (loadExtractor(candidate, data, subtitleCallback, callback)) found = true
                         }
                     }
                 }
             }
         }
-        if (found) return true
 
-        // Give CloudStream's registered extractors a chance to handle the official page.
-        return loadExtractor(data, mainUrl, subtitleCallback, callback)
+        // Try each visible public server tab through CloudStream's registered extractors.
+        // This covers supported embed hosts (including Lulu-like hosts) without custom bypass logic.
+        serverCandidates.take(8).forEach { serverUrl ->
+            try {
+                if (loadExtractor(serverUrl, data, subtitleCallback, callback)) found = true
+            } catch (_: Exception) { }
+        }
+
+        // If a candidate is extensionless, use a bounded Range request to identify media by response.
+        (serverCandidates.filter { !it.contains("://") }.toList()).forEach { serverCandidates.remove(it) }
+        serverCandidates.take(4).forEach { candidate ->
+            val probe = try {
+                app.get(candidate, headers = streamHeaders + mapOf("Range" to "bytes=0-2047"))
+            } catch (_: Exception) { null }
+            val sample = probe?.takeIf { it.isSuccessful }?.text?.take(4096).orEmpty()
+            when {
+                sample.contains("#EXTM3U") -> {
+                    callback(newExtractorLink("Tapmad", "Tapmad", candidate, ExtractorLinkType.M3U8) {
+                        this.referer = data
+                        this.quality = Qualities.Unknown.value
+                        this.headers = streamHeaders
+                    }); found = true
+                }
+                sample.contains("<MPD", true) && !sample.contains("ContentProtection", true) -> {
+                    callback(newExtractorLink("Tapmad", "Tapmad", candidate, ExtractorLinkType.DASH) {
+                        this.referer = data
+                        this.quality = Qualities.Unknown.value
+                        this.headers = streamHeaders
+                    }); found = true
+                }
+                sample.contains("ftyp") -> {
+                    callback(newExtractorLink("Tapmad", "Tapmad", candidate, ExtractorLinkType.VIDEO) {
+                        this.referer = data
+                        this.quality = Qualities.Unknown.value
+                        this.headers = streamHeaders
+                    }); found = true
+                }
+            }
+        }
+
+        if (found) return true
+        return try { loadExtractor(data, mainUrl, subtitleCallback, callback) } catch (_: Exception) { false }
     }
 }
