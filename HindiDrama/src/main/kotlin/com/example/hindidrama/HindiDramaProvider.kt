@@ -20,7 +20,7 @@ import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import com.lagradost.cloudstream3.utils.loadExtractor
-import java.net.URLEncoder
+import kotlinx.coroutines.Dispatchers\nimport kotlinx.coroutines.async\nimport kotlinx.coroutines.awaitAll\nimport kotlinx.coroutines.coroutineScope\nimport java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 
 class HindiDramaProvider : MainAPI() {
@@ -329,7 +329,7 @@ class HindiDramaProvider : MainAPI() {
             }
         }.replace("\\/", "/")
 
-        Regex("""https?://[^\s"'<>\\)]+(?:luplaylu|lulu|abyss|byse|vidara|vidhd|tnmr\.org|sssrr\.org)[^\s"'<>\\)]*""", RegexOption.IGNORE_CASE)
+        Regex("""https?://[^\s"'<>\\)]+(?:luplaylu|lulu|abyss|byse|vidara|vidhd|tnmr\.org)[^\s"'<>\\)]*""", RegexOption.IGNORE_CASE)
             .findAll(combined)
             .forEach { match ->
                 resolveUrl(match.value, base)?.let { urls.add(it) }
@@ -398,117 +398,71 @@ class HindiDramaProvider : MainAPI() {
         }.distinct().take(4)
 
         val allEmbeds = (initialCandidates + playerFramePages).toMutableList()
-        val embedReferers = linkedMapOf<String, String>()
-        (initialCandidates + playerFramePages).forEach { embedReferers[it] = data }
-        for (downloadPageUrl in downloadServerPages) {
-            try {
-                val downloadRes = app.get(
-                    downloadPageUrl,
-                    headers = defaultHeaders + mapOf("Referer" to data)
-                )
-                val downloadDoc = downloadRes.document
-                // The download page exposes the real alternatives as separate anchors
-                // (Main Download, Byse, LuluStream). Collect these explicitly first,
-                // including lazy/data attributes used by some page variants.
-                val serverEntries = downloadDoc.select("a[href], a[data-href], a[data-url], [onclick]").mapNotNull { entry ->
-                    val raw = entry.attr("data-href").ifBlank {
-                        entry.attr("data-url").ifBlank { entry.attr("href") }
-                    }
-                    resolveUrl(raw, downloadPageUrl)
-                }
-                allEmbeds.addAll(serverEntries)
-                serverEntries.forEach { embedReferers[it] = downloadPageUrl }
-                val pageCandidates = collectCandidateUrls(downloadDoc, downloadRes.text, downloadPageUrl)
-                allEmbeds.addAll(pageCandidates)
-                pageCandidates.forEach { embedReferers[it] = downloadPageUrl }
-            } catch (_: Exception) {
-                // Continue with iframe and other player candidates if the server list is unavailable.
-            }
-        }
-
-        for (subPageUrl in extraPlayerPages) {
-            try {
-                val subRes = app.get(
-                    subPageUrl,
-                    headers = defaultHeaders + mapOf("Referer" to data)
-                )
-                val subDoc = subRes.document
-                // Server selectors on tvshow_srv are not always anchors: some site
-                // versions put the target in button/input/select data attributes.
-                val serverControls = subDoc.select(
-                    "a[href], button, input, option, [data-href], [data-url], [data-src], [data-link], [data-embed], [data-iframe], [onclick]"
-                ).mapNotNull { control ->
-                    val raw = sequenceOf(
-                        control.attr("data-href"),
-                        control.attr("data-url"),
-                        control.attr("data-link"),
-                        control.attr("data-embed"),
-                        control.attr("data-iframe"),
-                        control.attr("data-src"),
-                        control.attr("href"),
-                        control.attr("value"),
-                        control.attr("src")
-                    ).firstOrNull { value ->
-                        value.isNotBlank() && (
-                            value.startsWith("http", true) ||
-                            value.startsWith("/") ||
-                            value.contains(".php", true) ||
-                            value.contains("/e/", true) ||
-                            value.contains("/embed/", true)
+        // Fetch independent server/player pages concurrently. This keeps the
+        // v9 discovery logic and candidate coverage, but avoids waiting for each
+        // host's network response before starting the next request.
+        val fetchedCandidates = coroutineScope {
+            val downloadJobs = downloadServerPages.map { downloadPageUrl ->
+                async(Dispatchers.IO) {
+                    try {
+                        val downloadRes = app.get(
+                            downloadPageUrl,
+                            headers = defaultHeaders + mapOf("Referer" to data)
                         )
+                        val downloadDoc = downloadRes.document
+                        val serverEntries = downloadDoc.select("a[href], a[data-href], a[data-url], [onclick]").mapNotNull { entry ->
+                            val raw = entry.attr("data-href").ifBlank {
+                                entry.attr("data-url").ifBlank { entry.attr("href") }
+                            }
+                            resolveUrl(raw, downloadPageUrl)
+                        }
+                        serverEntries + collectCandidateUrls(downloadDoc, downloadRes.text, downloadPageUrl)
+                    } catch (_: Exception) {
+                        emptyList()
                     }
-                    resolveUrl(raw, subPageUrl)
                 }
-                allEmbeds.addAll(serverControls)
-                serverControls.forEach { embedReferers[it] = subPageUrl }
-                val pageCandidates = collectCandidateUrls(subDoc, subRes.text, subPageUrl)
-                allEmbeds.addAll(pageCandidates)
-                pageCandidates.forEach { embedReferers[it] = subPageUrl }
-            } catch (_: Exception) {
             }
-        }
-
-        // Crawl one additional layer of discovered player pages. Several server
-        // buttons lead to an intermediate embed page which then contains the real
-        // iframe/player URL; delegating only the first page hides those alternatives.
-        val alreadyFetchedPages = (extraPlayerPages + downloadServerPages).toMutableSet()
-        val crawlSeeds = allEmbeds.distinct().filter { candidate ->
-            val path = candidate.substringBefore('?').lowercase()
-            val isMedia = path.endsWith(".m3u8") || path.endsWith(".mp4") ||
-                path.endsWith(".mkv") || path.endsWith(".webm") ||
-                path.endsWith(".mpd") || path.endsWith(".vtt") ||
-                path.endsWith(".jpg") || path.endsWith(".png")
-            val isPlayerPath = listOf("/e/", "/embed/", "/player/", "/watch/", "/video/", "/v/")
-                .any { path.contains(it) }
-            val isKnownPlayerHost = listOf(
-                "byse", "lulu", "luplaylu", "vidhide", "vidhidepro", "filemoon",
-                "dood", "voe", "streamtape", "mixdrop", "hydrax", "abyss",
-                "morencius", "acek-cdn", "sssrr"
-            ).any { candidate.contains(it, ignoreCase = true) }
-            !isMedia && (isPlayerPath || isKnownPlayerHost)
-        }.take(18)
-
-        for (pageCandidate in crawlSeeds) {
-            if (!alreadyFetchedPages.add(pageCandidate)) continue
-            try {
-                val parentReferer = embedReferers[pageCandidate] ?: data
-                val pageRes = app.get(
-                    pageCandidate,
-                    headers = defaultHeaders + mapOf("Referer" to parentReferer)
-                )
-                val pageDoc = pageRes.document
-                val nestedCandidates = collectCandidateUrls(pageDoc, pageRes.text, pageCandidate) +
-                    pageDoc.select("iframe[src], iframe[data-src], video[src], source[src]").mapNotNull { frame ->
-                        resolveUrl(frame.attr("data-src").ifBlank { frame.attr("src") }, pageCandidate)
+            val playerJobs = extraPlayerPages.map { subPageUrl ->
+                async(Dispatchers.IO) {
+                    try {
+                        val subRes = app.get(
+                            subPageUrl,
+                            headers = defaultHeaders + mapOf("Referer" to data)
+                        )
+                        val subDoc = subRes.document
+                        val serverControls = subDoc.select(
+                            "a[href], button, input, option, [data-href], [data-url], [data-src], [data-link], [data-embed], [data-iframe], [onclick]"
+                        ).mapNotNull { control ->
+                            val raw = sequenceOf(
+                                control.attr("data-href"),
+                                control.attr("data-url"),
+                                control.attr("data-link"),
+                                control.attr("data-embed"),
+                                control.attr("data-iframe"),
+                                control.attr("data-src"),
+                                control.attr("href"),
+                                control.attr("value"),
+                                control.attr("src")
+                            ).firstOrNull { value ->
+                                value.isNotBlank() && (
+                                    value.startsWith("http", true) ||
+                                    value.startsWith("/") ||
+                                    value.contains(".php", true) ||
+                                    value.contains("/e/", true) ||
+                                    value.contains("/embed/", true)
+                                )
+                            }
+                            resolveUrl(raw, subPageUrl)
+                        }
+                        serverControls + collectCandidateUrls(subDoc, subRes.text, subPageUrl)
+                    } catch (_: Exception) {
+                        emptyList()
                     }
-                nestedCandidates.distinct().forEach { nested ->
-                    if (nested !in allEmbeds) allEmbeds.add(nested)
-                    embedReferers.putIfAbsent(nested, pageCandidate)
                 }
-            } catch (_: Exception) {
-                // One unavailable server must not prevent discovery of the others.
             }
+            (downloadJobs + playerJobs).awaitAll().flatten()
         }
+        allEmbeds.addAll(fetchedCandidates.distinct())
 
         var foundAny = false
         var serverIndex = 1
@@ -522,47 +476,11 @@ class HindiDramaProvider : MainAPI() {
             val isTextMaster = pathOnly.endsWith("/master.txt") || pathOnly.endsWith(".txt")
             if (isLuluCdnPlaylist || isTextMaster) continue
 
-            // Abyss/PlayHydrax returns direct Sora video URLs, not HLS.
-            // Preserve the player-page Referer/Origin or sssrr.org may return Cloudflare 403.
-            if (embedUrl.contains(".sssrr.org/sora/", ignoreCase = true)) {
-                callback(
-                    newExtractorLink(
-                        source = "$name Abyss",
-                        name = "$name Abyss Server $serverIndex",
-                        url = embedUrl,
-                        type = ExtractorLinkType.VIDEO
-                    ) {
-                        this.referer = "https://playhydrax.com/"
-                        this.headers = mapOf(
-                            "User-Agent" to defaultHeaders["User-Agent"].orEmpty(),
-                            "Accept" to "*/*",
-                            "Referer" to "https://playhydrax.com/",
-                            "Origin" to "https://playhydrax.com"
-                        )
-                        this.quality = Qualities.Unknown.value
-                    }
-                )
-                serverIndex++
-                foundAny = true
-                continue
-            }
-
             if (embedUrl.contains(".m3u8", ignoreCase = true) || embedUrl.contains("/hls", ignoreCase = true)) {
-                val host = try { java.net.URI(embedUrl).host?.removePrefix("www.") ?: "" } catch (_: Exception) { "" }
-                val hostOrigin = if (host.isNotBlank()) "https://$host" else mainUrl
                 val useLuluHeaders = embedUrl.contains("luplaylu", ignoreCase = true) || embedUrl.contains("lulu", ignoreCase = true)
-                val useCdnOrigin = host.contains("morencius", true) || host.contains("acek-cdn", true)
-                val refHeader = when {
-                    useLuluHeaders -> "https://luplaylu.com/"
-                    useCdnOrigin -> "$hostOrigin/"
-                    else -> data
-                }
-                val origHeader = when {
-                    useLuluHeaders -> "https://luplaylu.com"
-                    useCdnOrigin -> hostOrigin
-                    else -> mainUrl
-                }
-                val hostLabel = host.ifBlank { "HLS" }
+                val refHeader = if (useLuluHeaders) "https://luplaylu.com/" else data
+                val origHeader = if (useLuluHeaders) "https://luplaylu.com" else mainUrl
+                val hostLabel = try { java.net.URI(embedUrl).host?.removePrefix("www.") ?: "HLS" } catch (_: Exception) { "HLS" }
                 val label = "$name $hostLabel Server $serverIndex"
 
                 callback(
@@ -659,7 +577,7 @@ class HindiDramaProvider : MainAPI() {
             if (candidate == data) continue
             if (candidate.contains(".m3u8", ignoreCase = true) || candidate.contains(".vtt", ignoreCase = true)) continue
             try {
-                val extracted = loadExtractor(candidate, embedReferers[candidate] ?: data, subtitleCallback, callback)
+                val extracted = loadExtractor(candidate, data, subtitleCallback, callback)
                 foundAny = foundAny || extracted
             } catch (_: Exception) {
                 // Unsupported embed: keep trying the remaining candidates.
