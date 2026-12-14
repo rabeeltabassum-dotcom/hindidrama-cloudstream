@@ -20,10 +20,6 @@ import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import com.lagradost.cloudstream3.utils.loadExtractor
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 
@@ -119,8 +115,7 @@ class HindiDramaProvider : MainAPI() {
                 unpackedParts.add(result)
             }
         }
-        return unpackedParts.joinToString("
-")
+        return unpackedParts.joinToString("\n")
     }
 
     private fun extractM3u8AndHlsUrls(content: String, base: String = mainUrl): List<String> {
@@ -325,15 +320,12 @@ class HindiDramaProvider : MainAPI() {
 
         val combined = buildString {
             append(html)
-            append('
-')
+            append('\n')
             append(unpackEvalScripts(html))
-            append('
-')
+            append('\n')
             decodeBase64Candidates(html).forEach {
                 append(it)
-                append('
-')
+                append('\n')
             }
         }.replace("\\/", "/")
 
@@ -406,99 +398,96 @@ class HindiDramaProvider : MainAPI() {
         }.distinct().take(4)
 
         val allEmbeds = (initialCandidates + playerFramePages).toMutableList()
-        // Fetch independent server/player pages concurrently. This keeps the
-        // v9 discovery logic and candidate coverage, but avoids waiting for each
-        // host's network response before starting the next request.
-        val fetchedCandidates = coroutineScope {
-            val downloadJobs = downloadServerPages.map { downloadPageUrl ->
-                async(Dispatchers.IO) {
-                    try {
-                        val downloadRes = app.get(
-                            downloadPageUrl,
-                            headers = defaultHeaders + mapOf("Referer" to data)
-                        )
-                        val downloadDoc = downloadRes.document
-                        val serverEntries = downloadDoc.select("a, button, input, option, [role=button], [data-href], [data-url], [data-src], [data-link], [data-embed], [data-iframe], [onclick]").mapNotNull { entry ->
-                            val raw = entry.attr("data-href").ifBlank {
-                                entry.attr("data-url").ifBlank { entry.attr("data-link").ifBlank { entry.attr("data-embed").ifBlank { entry.attr("data-iframe").ifBlank { entry.attr("data-src").ifBlank { entry.attr("href").ifBlank { entry.attr("value") } } } } } }
-                            }
-                            resolveUrl(raw, downloadPageUrl)
-                        }
-                        serverEntries + collectCandidateUrls(downloadDoc, downloadRes.text, downloadPageUrl)
-                    } catch (_: Exception) {
-                        emptyList()
+        for (downloadPageUrl in downloadServerPages) {
+            try {
+                val downloadRes = app.get(
+                    downloadPageUrl,
+                    headers = defaultHeaders + mapOf("Referer" to data)
+                )
+                val downloadDoc = downloadRes.document
+                // The download page exposes the real alternatives as separate anchors
+                // (Main Download, Byse, LuluStream). Collect these explicitly first,
+                // including lazy/data attributes used by some page variants.
+                val serverEntries = downloadDoc.select("a, button, input, option, [role=button], [data-href], [data-url], [data-src], [data-link], [data-embed], [data-iframe], [onclick]").mapNotNull { entry ->
+                    val raw = entry.attr("data-href").ifBlank {
+                        entry.attr("data-url").ifBlank { entry.attr("data-link").ifBlank { entry.attr("data-embed").ifBlank { entry.attr("data-iframe").ifBlank { entry.attr("data-src").ifBlank { entry.attr("href").ifBlank { entry.attr("value") } } } } } }
                     }
+                    resolveUrl(raw, downloadPageUrl)
                 }
+                allEmbeds.addAll(serverEntries)
+                allEmbeds.addAll(
+                    collectCandidateUrls(downloadDoc, downloadRes.text, downloadPageUrl)
+                )
+            } catch (_: Exception) {
+                // Continue with iframe and other player candidates if the server list is unavailable.
             }
-            val playerJobs = extraPlayerPages.map { subPageUrl ->
-                async(Dispatchers.IO) {
-                    try {
-                        val subRes = app.get(
-                            subPageUrl,
-                            headers = defaultHeaders + mapOf("Referer" to data)
-                        )
-                        val subDoc = subRes.document
-                        val serverControls = subDoc.select(
-                            "a[href], button, input, option, [data-href], [data-url], [data-src], [data-link], [data-embed], [data-iframe], [onclick]"
-                        ).mapNotNull { control ->
-                            val raw = sequenceOf(
-                                control.attr("data-href"),
-                                control.attr("data-url"),
-                                control.attr("data-link"),
-                                control.attr("data-embed"),
-                                control.attr("data-iframe"),
-                                control.attr("data-src"),
-                                control.attr("href"),
-                                control.attr("value"),
-                                control.attr("src")
-                            ).firstOrNull { value ->
-                                value.isNotBlank() && (
-                                    value.startsWith("http", true) ||
-                                    value.startsWith("/") ||
-                                    value.contains(".php", true) ||
-                                    value.contains("/e/", true) ||
-                                    value.contains("/embed/", true)
-                                )
-                            }
-                            resolveUrl(raw, subPageUrl)
-                        }
-                        serverControls + collectCandidateUrls(subDoc, subRes.text, subPageUrl)
-                    } catch (_: Exception) {
-                        emptyList()
-                    }
-                }
-            }
-            (downloadJobs + playerJobs).awaitAll().flatten()
         }
-        allEmbeds.addAll(fetchedCandidates.distinct())
 
-        // Discover nested player pages used by alternate server buttons.
+        for (subPageUrl in extraPlayerPages) {
+            try {
+                val subRes = app.get(
+                    subPageUrl,
+                    headers = defaultHeaders + mapOf("Referer" to data)
+                )
+                val subDoc = subRes.document
+                // Server selectors on tvshow_srv are not always anchors: some site
+                // versions put the target in button/input/select data attributes.
+                val serverControls = subDoc.select(
+                    "a[href], button, input, option, [data-href], [data-url], [data-src], [data-link], [data-embed], [data-iframe], [onclick]"
+                ).mapNotNull { control ->
+                    val raw = sequenceOf(
+                        control.attr("data-href"),
+                        control.attr("data-url"),
+                        control.attr("data-link"),
+                        control.attr("data-embed"),
+                        control.attr("data-iframe"),
+                        control.attr("data-src"),
+                        control.attr("href"),
+                        control.attr("value"),
+                        control.attr("src")
+                    ).firstOrNull { value ->
+                        value.isNotBlank() && (
+                            value.startsWith("http", true) ||
+                            value.startsWith("/") ||
+                            value.contains(".php", true) ||
+                            value.contains("/e/", true) ||
+                            value.contains("/embed/", true)
+                        )
+                    }
+                    resolveUrl(raw, subPageUrl)
+                }
+                allEmbeds.addAll(serverControls)
+                allEmbeds.addAll(collectCandidateUrls(subDoc, subRes.text, subPageUrl))
+            } catch (_: Exception) {
+            }
+        }
+
+        // Follow alternate server/player pages one level deeper. Keep the
+        // parent page as Referer so hosts that validate embed origin can play.
+        val nestedReferers = linkedMapOf<String, String>()
         val nestedPlayerPages = allEmbeds.distinct().filter { candidate ->
             val lower = candidate.lowercase()
             !lower.contains(".m3u8") && !lower.endsWith(".txt") && !lower.endsWith(".vtt") && !lower.contains("/hls") &&
                 (listOf("/e/", "/embed/", "/player/", "/watch/", "/video/", "/v/").any { lower.contains(it) } ||
                  listOf("byse", "lulu", "luplaylu", "vidhide", "vidhidepro", "filemoon", "dood", "voe", "streamtape", "mixdrop", "hydrax", "abyss", "morencius", "acek-cdn", "sssrr").any { lower.contains(it) })
         }.distinct().take(18)
-        val nestedCandidatePairs = coroutineScope {
-            nestedPlayerPages.map { pageUrl ->
-                async(Dispatchers.IO) {
-                    try {
-                        val pageRes = app.get(pageUrl, headers = defaultHeaders + mapOf("Referer" to data))
-                        val pageDoc = pageRes.document
-                        val controls = pageDoc.select("a, button, input, option, [data-href], [data-url], [data-src], [data-link], [data-embed], [data-iframe], [onclick]").mapNotNull { el ->
-                            sequenceOf(el.attr("data-href"), el.attr("data-url"), el.attr("data-link"), el.attr("data-embed"), el.attr("data-iframe"), el.attr("data-src"), el.attr("href"), el.attr("src"), el.attr("value"))
-                                .firstOrNull { it.startsWith("http", true) || it.startsWith("/") }
-                                ?.let { resolveUrl(it, pageUrl) }
-                        }
-                        (controls + collectCandidateUrls(pageDoc, pageRes.text, pageUrl)).distinct().map { it to pageUrl }
-                    } catch (_: Exception) {
-                        emptyList()
-                    }
+        for (pageUrl in nestedPlayerPages) {
+            try {
+                val pageRes = app.get(pageUrl, headers = defaultHeaders + mapOf("Referer" to data))
+                val pageDoc = pageRes.document
+                val controls = pageDoc.select("a, button, input, option, [data-href], [data-url], [data-src], [data-link], [data-embed], [data-iframe], [onclick]").mapNotNull { el ->
+                    sequenceOf(el.attr("data-href"), el.attr("data-url"), el.attr("data-link"), el.attr("data-embed"), el.attr("data-iframe"), el.attr("data-src"), el.attr("href"), el.attr("src"), el.attr("value"))
+                        .firstOrNull { it.startsWith("http", true) || it.startsWith("/") }
+                        ?.let { resolveUrl(it, pageUrl) }
                 }
-            }.awaitAll().flatten()
+                (controls + collectCandidateUrls(pageDoc, pageRes.text, pageUrl)).distinct().forEach { candidate ->
+                    if (candidate !in allEmbeds) allEmbeds.add(candidate)
+                    nestedReferers[candidate] = pageUrl
+                }
+            } catch (_: Exception) {
+                // Continue to other alternate servers when one host is unavailable.
+            }
         }
-        val nestedReferers = nestedCandidatePairs.toMap()
-        allEmbeds.addAll(nestedCandidatePairs.map { it.first }.distinct())
 
         var foundAny = false
         var serverIndex = 1
@@ -548,15 +537,12 @@ class HindiDramaProvider : MainAPI() {
 
                 val decodedPlayer = buildString {
                     append(playerHtml)
-                    append('
-')
+                    append('\n')
                     append(unpackEvalScripts(playerHtml))
-                    append('
-')
+                    append('\n')
                     decodeBase64Candidates(playerHtml).forEach {
                         append(it)
-                        append('
-')
+                        append('\n')
                     }
                 }
 
