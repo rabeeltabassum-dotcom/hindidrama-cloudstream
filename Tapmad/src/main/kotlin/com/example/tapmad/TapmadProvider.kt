@@ -387,6 +387,17 @@ class TapmadProvider : MainAPI() {
         if (found) return true
 
         // Give CloudStream's registered extractors a chance to handle the official page.
-        return loadExtractor(data, mainUrl, subtitleCallback, callback)
+        val extracted = loadExtractor(data, mainUrl, subtitleCallback, callback)
+        if (extracted) return true
+
+        // No public media URL was exposed. Hand the official watch page to
+        // CloudStream's own browser/WebView so Tapmad's native web player,
+        // login, ads and playback controls can run without stream extraction.
+        return try {
+            CloudStreamApp.openBrowser(data, true)
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 }
