@@ -376,7 +376,30 @@ class HindiDramaProvider : MainAPI() {
         }
         val extraPlayerPages = (iframePages + keywordPlayerPages).distinct().take(12)
 
+        // HindiDrama keeps the actual alternative host links on a separate
+        // /download/tvshow_srv page. Follow that page before trying extractors.
+        val downloadServerPages = doc.select("a[href]").mapNotNull { link ->
+            val href = resolveUrl(link.attr("href"), data) ?: return@mapNotNull null
+            if (href.contains("/download/tvshow_srv", ignoreCase = true) ||
+                href.contains("tvshow_srv", ignoreCase = true)
+            ) href else null
+        }.distinct().take(4)
+
         val allEmbeds = initialCandidates.toMutableList()
+        for (downloadPageUrl in downloadServerPages) {
+            try {
+                val downloadRes = app.get(
+                    downloadPageUrl,
+                    headers = defaultHeaders + mapOf("Referer" to data)
+                )
+                allEmbeds.addAll(
+                    collectCandidateUrls(downloadRes.document, downloadRes.text, downloadPageUrl)
+                )
+            } catch (_: Exception) {
+                // Continue with iframe and other player candidates if the server list is unavailable.
+            }
+        }
+
         for (subPageUrl in extraPlayerPages) {
             try {
                 val subRes = app.get(subPageUrl, headers = defaultHeaders)
