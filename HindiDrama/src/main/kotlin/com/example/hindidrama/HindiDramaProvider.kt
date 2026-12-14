@@ -56,12 +56,17 @@ class HindiDramaProvider : MainAPI() {
     private fun resolveUrl(raw: String?, base: String = mainUrl): String? {
         val trimmed = raw?.trim()?.replace("\\/", "/")?.trim('"', '\'', '\\', '(', ')') ?: return null
         if (trimmed.isEmpty() || trimmed.startsWith("about:") || trimmed.startsWith("javascript:")) return null
-        val cleanBase = base.trimEnd('/')
-        return when {
-            trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true) -> trimmed
-            trimmed.startsWith("//") -> "https:$trimmed"
-            trimmed.startsWith("/") -> "$cleanBase$trimmed"
-            else -> "$cleanBase/$trimmed"
+        return try {
+            // Resolve against the actual page URL, not just the site origin.
+            // Episode pages link to root-relative routes such as /download/tvshow_srv;
+            // concatenating those onto the episode path produces an invalid URL.
+            java.net.URI(base).resolve(java.net.URI(trimmed)).toString()
+        } catch (_: Exception) {
+            try {
+                java.net.URL(java.net.URL(base), trimmed).toString()
+            } catch (_: Exception) {
+                null
+            }
         }
     }
 
