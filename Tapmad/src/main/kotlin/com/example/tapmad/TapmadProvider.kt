@@ -418,7 +418,24 @@ class TapmadProvider : MainAPI() {
                 }
             }
             val page = fetchPage(data)
-            page?.select("video[src], source[src], iframe[src], iframe[data-src]")?.forEach { element ->
+
+            // Public OpenGraph/Twitter/JSON-LD media metadata exposed in the page source.
+            page?.select("meta[property=og:video], meta[property=og:video:url], meta[name=twitter:player:stream], meta[itemprop=contentUrl]")?.forEach { meta ->
+                val raw = meta.attr("content").ifBlank { meta.attr("href") }
+                resolveHttp(raw, data)?.let { url ->
+                    if (isDirectMedia(url)) mediaCandidates.add(url) else serverCandidates.add(url)
+                }
+            }
+            page?.select("script[type=application/ld+json]")?.forEach { script ->
+                val json = script.data().ifBlank { script.html() }
+                Regex("""["'](?:contentUrl|contentURL|embedUrl|embedURL)["']\\s*:\\s*["']([^"']+)["']""")
+                    .findAll(json).forEach { match ->
+                        val url = resolveHttp(match.groupValues[1], data) ?: return@forEach
+                        if (isDirectMedia(url)) mediaCandidates.add(url) else serverCandidates.add(url)
+                    }
+            }
+
+            page?.select("video[src], source[src], iframe[src], iframe[data-src], video[data-src], source[data-src]")?.forEach { element ->
                 val raw = element.attr("src").ifBlank { element.attr("data-src") }
                 resolveHttp(raw, data)?.let { url ->
                     if (isDirectMedia(url)) mediaCandidates.add(url) else serverCandidates.add(url)
@@ -524,16 +541,60 @@ class TapmadProvider : MainAPI() {
             }
         }
 
-        // Try each visible public server tab through CloudStream's registered extractors.
-        // This covers supported embed hosts (including Lulu-like hosts) without custom bypass logic.
-        serverCandidates.take(8).forEach { serverUrl ->
+        // Follow a small number of public server-tab/embed pages, then pass each host
+        // to CloudStream's registered extractors (including supported Lulu-like hosts).
+        val discoveredServers = serverCandidates.toList().take(8)
+        discoveredServers.forEach { serverUrl ->
             try {
                 if (loadExtractor(serverUrl, data, subtitleCallback, callback)) found = true
             } catch (_: Exception) { }
+
+            // Some server tabs are public wrapper pages that expose a second iframe/media URL.
+            val embedPage = fetchPage(serverUrl)
+            embedPage?.select("video[src], source[src], iframe[src], iframe[data-src], a[href], [data-url], [data-src]")?.forEach { element ->
+                val raw = sequenceOf(element.attr("src"), element.attr("data-src"),
+                    element.attr("data-url"), element.attr("href")).firstOrNull { it.isNotBlank() }
+                    ?: return@forEach
+                val nested = resolveHttp(raw, serverUrl) ?: return@forEach
+                if (isDirectMedia(nested)) mediaCandidates.add(nested)
+                else if (nested != serverUrl && serverCandidates.size < 16) serverCandidates.add(nested)
+            }
+            embedPage?.select("meta[property=og:video], meta[property=og:video:url], meta[name=twitter:player:stream]")?.forEach { meta ->
+                resolveHttp(meta.attr("content"), serverUrl)?.let { mediaCandidates.add(it) }
+            }
+        }
+
+        // Process any direct media URLs found inside public embed wrappers.
+        mediaCandidates.toList().forEach { candidate ->
+            if (candidate in discoveredServers) return@forEach
+            val lower = candidate.substringBefore('?').lowercase()
+            if (!lower.endsWith(".m3u8") && !lower.endsWith(".mpd") &&
+                !Regex("""(?i)\\.(?:mp4|mkv|webm|mov|m4v)(?:$|[?#])""").containsMatchIn(candidate)) {
+                val sample = try {
+                    app.get(candidate, headers = streamHeaders + mapOf("Range" to "bytes=0-2047"))
+                } catch (_: Exception) { null }
+                val body = sample?.takeIf { it.isSuccessful }?.text?.take(4096).orEmpty()
+                when {
+                    body.contains("#EXTM3U") -> {
+                        callback(newExtractorLink("Tapmad", "Tapmad", candidate, ExtractorLinkType.M3U8) {
+                            this.referer = data; this.quality = Qualities.Unknown.value; this.headers = streamHeaders
+                        }); found = true
+                    }
+                    body.contains("<MPD", true) && !body.contains("ContentProtection", true) -> {
+                        callback(newExtractorLink("Tapmad", "Tapmad", candidate, ExtractorLinkType.DASH) {
+                            this.referer = data; this.quality = Qualities.Unknown.value; this.headers = streamHeaders
+                        }); found = true
+                    }
+                    body.contains("ftyp") -> {
+                        callback(newExtractorLink("Tapmad", "Tapmad", candidate, ExtractorLinkType.VIDEO) {
+                            this.referer = data; this.quality = Qualities.Unknown.value; this.headers = streamHeaders
+                        }); found = true
+                    }
+                }
+            }
         }
 
         // If a candidate is extensionless, use a bounded Range request to identify media by response.
-        (serverCandidates.filter { !it.contains("://") }.toList()).forEach { serverCandidates.remove(it) }
         serverCandidates.take(4).forEach { candidate ->
             val probe = try {
                 app.get(candidate, headers = streamHeaders + mapOf("Range" to "bytes=0-2047"))
