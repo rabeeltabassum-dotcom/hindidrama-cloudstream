@@ -61,14 +61,18 @@ jobs:
           # with refreshed dependency metadata before failing the build.
           for attempt in 1 2 3; do
             if [ "$attempt" -eq 1 ]; then
-              ./gradlew make makePluginsJson --no-daemon
+              if ./gradlew make makePluginsJson --no-daemon; then
+                break
+              else
+                result=$?
+              fi
             else
               sleep 15
-              ./gradlew make makePluginsJson --no-daemon --refresh-dependencies
-            fi
-            result=$?
-            if [ "$result" -eq 0 ]; then
-              break
+              if ./gradlew make makePluginsJson --no-daemon --refresh-dependencies; then
+                break
+              else
+                result=$?
+              fi
             fi
             if [ "$attempt" -eq 3 ]; then
               exit "$result"
