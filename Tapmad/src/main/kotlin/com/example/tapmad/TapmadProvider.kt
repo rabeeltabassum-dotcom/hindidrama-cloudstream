@@ -28,9 +28,15 @@ class TapmadProvider : MainAPI() {
     private val sections = listOf(
         Section("Home · Quick Hits / Reels", mainUrl, TvType.Movie),
         Section("Movies", "$mainUrl/entertainment/movies", TvType.Movie),
-        Section("Shows · Must-Watch Dramas · Originals · Urdu Dubbed", "$mainUrl/entertainment/shows", TvType.TvSeries),
+        Section("Tapmad Exclusive Movies", "$mainUrl/entertainment/movies/tapmad-exclusive/56", TvType.Movie),
+        Section("Pakistani Movies", "$mainUrl/shows/pakistani-movies/3", TvType.Movie),
+        Section("Hollywood Dubbed Movies", "$mainUrl/shows/hollywood-dubbed-movies/1940", TvType.Movie),
+        Section("Shows · Dramas · Originals · Urdu Dubbed", "$mainUrl/entertainment/shows", TvType.TvSeries),
         Section("Kids", "$mainUrl/entertainment/kids", TvType.TvSeries),
-        Section("Live TV · Channels", "$mainUrl/more/pakistani-interests/69/1", TvType.Live),
+        Section("Live TV · Pakistani Interests", "$mainUrl/more/pakistani-interests/69/1", TvType.Live),
+        Section("Live TV · Latest Buzz", "$mainUrl/more/get-the-latest-buzz/70/1", TvType.Live),
+        Section("Live TV · Everyday Hooks", "$mainUrl/more/everyday-hooks/68/1", TvType.Live),
+        Section("Live TV · Reality & Learning", "$mainUrl/more/reality-learning/72/1", TvType.Live),
         Section("Live TV · All", "$mainUrl/live", TvType.Live),
         Section("Sports & Live Events", "$mainUrl/sports", TvType.Live)
     )
@@ -195,7 +201,6 @@ class TapmadProvider : MainAPI() {
                 val url = "$mainUrl/watch/$slug/$entityId"
                 val item = newMovieSearchResponse(title, url, TvType.Live)
                 item.posterUrl = match.optString("thumbnail").takeIf { it.startsWith("https://") }
-                item.plot = match.optString("description").takeIf { it.isNotBlank() }
                 results[url] = item
             }
             results.values.toList()
