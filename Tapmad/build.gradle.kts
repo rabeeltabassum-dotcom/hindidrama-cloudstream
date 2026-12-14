@@ -1,4 +1,4 @@
-version = 8
+version = 9
 
 android {
     namespace = "com.example.tapmad"
@@ -6,7 +6,7 @@ android {
 
 cloudstream {
     language = "ur"
-    description = "Tapmad public catalog browser lists all public category and detail entries without subscription-tier filtering. Playback remains in Tapmad's official player."
+    description = "Tapmad website categories: Home, Movies, Shows, Kids, Live TV and Sports. Parses visible public category headings and catalog links without subscription-tier filtering. Playback remains in Tapmad's official player."
     authors = listOf("rabeeltabassum-dotcom")
     status = 3
     tvTypes = listOf("Movie", "TvSeries", "Live")
