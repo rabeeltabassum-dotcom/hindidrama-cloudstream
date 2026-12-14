@@ -55,9 +55,10 @@ class TapmadProvider : MainAPI() {
     private fun inferType(url: String, fallback: TvType): TvType {
         val path = url.lowercase()
         return when {
-            path.contains("live") || path.contains("channel") || path.contains("sports") || path.contains("sport") -> TvType.Live
-            path.contains("drama") || path.contains("show") || path.contains("series") || path.contains("episode") || path.contains("kids") -> TvType.TvSeries
+            // "shows/pakistani-movies" is a movie shelf, so movie routes must win first.
             path.contains("movie") || path.contains("film") -> TvType.Movie
+            path.contains("live") || path.contains("channel") || path.contains("sports") || path.contains("sport") || path.contains("/more/") -> TvType.Live
+            path.contains("drama") || path.contains("show") || path.contains("series") || path.contains("episode") || path.contains("kids") -> TvType.TvSeries
             else -> fallback
         }
     }
@@ -150,27 +151,52 @@ class TapmadProvider : MainAPI() {
         if (response.isSuccessful) response.document else null
     } catch (_: Exception) { null }
 
-    private suspend fun fetchSection(section: Section): List<SearchResponse> {
-        val doc = fetchPage(section.url) ?: return emptyList()
-        val items = linkedMapOf<String, SearchResponse>()
-        extractCatalog(doc, section.url, section.type).forEach {
-            items[it.url.substringBefore('?').trimEnd('/')] = it
+    private fun sectionSources(section: Section): List<Pair<String, TvType>> {
+        return when (section.url) {
+            "$mainUrl/entertainment/movies" -> listOf(
+                section.url to TvType.Movie,
+                "$mainUrl/entertainment/movies/tapmad-exclusive/56" to TvType.Movie,
+                "$mainUrl/shows/pakistani-movies/3" to TvType.Movie,
+                "$mainUrl/shows/hollywood-dubbed-movies/1940" to TvType.Movie
+            )
+            "$mainUrl/more/pakistani-interests/69/1" -> listOf(
+                section.url to TvType.Live,
+                "$mainUrl/more/get-the-latest-buzz/70/1" to TvType.Live,
+                "$mainUrl/more/everyday-hooks/68/1" to TvType.Live,
+                "$mainUrl/more/reality-learning/72/1" to TvType.Live
+            )
+            else -> listOf(section.url to section.type)
         }
+    }
 
-        // Follow public category links exposed by the page itself (bounded depth/count).
-        val discovered = doc.select("a[href]").mapNotNull { anchor ->
-            val url = absoluteUrl(anchor.attr("href"), section.url) ?: return@mapNotNull null
-            val path = URI(url).path.orEmpty().lowercase()
-            val relevant = listOf("entertain", "movie", "drama", "show", "series", "live", "sport", "channel", "kids", "music", "reel", "interest", "pakistani")
-                .any { path.contains(it) }
-            if (!relevant || url.trimEnd('/') == section.url.trimEnd('/') ||
-                sections.any { it.url.trimEnd('/') == url.trimEnd('/') }) null else url
-        }.distinct().take(25)
+    private suspend fun fetchSection(section: Section): List<SearchResponse> {
+        val items = linkedMapOf<String, SearchResponse>()
+        sectionSources(section).forEach { (sourceUrl, sourceType) ->
+            val doc = fetchPage(sourceUrl) ?: return@forEach
+            extractCatalog(doc, sourceUrl, sourceType).forEach { item ->
+                items[item.url.substringBefore('?').trimEnd('/')] = item
+            }
 
-        discovered.forEach { url ->
-            val child = fetchPage(url) ?: return@forEach
-            extractCatalog(child, url, inferType(url, section.type)).forEach { item ->
-                items.putIfAbsent(item.url.substringBefore('?').trimEnd('/'), item)
+            // Follow only public category shelves, not every individual watch page.
+            val discovered = doc.select("a[href]").mapNotNull { anchor ->
+                val childUrl = absoluteUrl(anchor.attr("href"), sourceUrl) ?: return@mapNotNull null
+                val path = URI(childUrl).path.orEmpty().lowercase()
+                val categoryLike = path.startsWith("/entertainment/") ||
+                    path.startsWith("/more/") ||
+                    (path.startsWith("/shows/") &&
+                        listOf("movie", "drama", "dubbed", "original", "kids").any { path.contains(it) })
+                if (!categoryLike || path.startsWith("/watch/") ||
+                    childUrl.trimEnd('/') == sourceUrl.trimEnd('/') ||
+                    sectionSources(section).any { it.first.trimEnd('/') == childUrl.trimEnd('/') }) {
+                    null
+                } else childUrl
+            }.distinct().take(8)
+
+            discovered.forEach { childUrl ->
+                val child = fetchPage(childUrl) ?: return@forEach
+                extractCatalog(child, childUrl, inferType(childUrl, sourceType)).forEach { item ->
+                    items.putIfAbsent(item.url.substringBefore('?').trimEnd('/'), item)
+                }
             }
         }
         return items.values.toList()
