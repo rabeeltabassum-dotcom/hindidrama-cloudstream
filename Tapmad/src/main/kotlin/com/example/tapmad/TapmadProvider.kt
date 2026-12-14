@@ -60,7 +60,7 @@ class TapmadProvider : MainAPI() {
     private fun Element.cardContext(): String {
         val parts = mutableListOf<String>()
         var node: Element? = this
-        repeat(5) {
+        repeat(3) {
             val current = node ?: return@repeat
             parts += current.text()
             listOf("class", "aria-label", "data-plan", "data-access", "data-content-type", "title")
