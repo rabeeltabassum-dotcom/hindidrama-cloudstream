@@ -2,6 +2,10 @@ package com.example.tapmad
 
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.ExtractorLink
+import com.lagradost.cloudstream3.utils.ExtractorLinkType
+import com.lagradost.cloudstream3.utils.Qualities
+import com.lagradost.cloudstream3.utils.loadExtractor
+import com.lagradost.cloudstream3.utils.newExtractorLink
 import org.jsoup.nodes.Element
 import java.net.URI
 
@@ -235,14 +239,23 @@ class TapmadProvider : MainAPI() {
         val isChannel = url.contains("pakistani-interests", true) ||
             pageText.contains("TV channel", true) ||
             pageText.contains("broadcasting from", true)
-        if (episodeRows.isNotEmpty()) {
-            return newTvSeriesLoadResponse(title, url, TvType.TvSeries, episodeRows.values.toList()) {
+        val type = if (isChannel) TvType.Live else inferType(url, TvType.Movie)
+        if (type == TvType.TvSeries) {
+            val episodes = episodeRows.values.toList().ifEmpty {
+                listOf(newEpisode(url).apply { name = "Watch" })
+            }
+            return newTvSeriesLoadResponse(title, url, TvType.TvSeries, episodes) {
                 plot = description
                 posterUrl = poster
             }
         }
-        val type = if (isChannel) TvType.Live else inferType(url, TvType.Movie)
-        return newMovieLoadResponse(title, url, type, url) {
+        if (type == TvType.Live) {
+            return newLiveStreamLoadResponse(title, url, url) {
+                plot = description
+                posterUrl = poster
+            }
+        }
+        return newMovieLoadResponse(title, url, TvType.Movie, url) {
             plot = description
             posterUrl = poster
         }
@@ -254,7 +267,37 @@ class TapmadProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        // Playback remains under Tapmad's official player and entitlement checks.
-        return false
+        // First try media sources and embeds explicitly exposed by the public page.
+        // DRM/license-protected DASH streams are deliberately not extracted or bypassed.
+        val page = fetchPage(data)
+        val candidates = linkedSetOf<String>()
+        page?.select("video[src], source[src], iframe[src]")?.forEach { element ->
+            absoluteUrl(element.attr("src"), data)?.let { candidates.add(it) }
+        }
+        val html = page?.html().orEmpty()
+        Regex("""https?://[^"'\\s<>]+?\\.m3u8(?:\\?[^"'\\s<>]*)?""", RegexOption.IGNORE_CASE)
+            .findAll(html)
+            .map { it.value.replace("&amp;", "&") }
+            .forEach { candidates.add(it) }
+
+        var found = false
+        candidates.forEach { candidate ->
+            if (candidate.contains(".m3u8", true)) {
+                callback(
+                    newExtractorLink("Tapmad", "Tapmad", candidate, ExtractorLinkType.M3U8) {
+                        this.referer = data
+                        this.quality = Qualities.Unknown.value
+                        this.headers = headers
+                    }
+                )
+                found = true
+            } else if (loadExtractor(candidate, data, subtitleCallback, callback)) {
+                found = true
+            }
+        }
+        if (found) return true
+
+        // Give CloudStream's registered extractors a chance to handle the official page.
+        return loadExtractor(data, mainUrl, subtitleCallback, callback)
     }
 }
