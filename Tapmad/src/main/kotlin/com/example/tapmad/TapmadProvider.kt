@@ -27,8 +27,8 @@ class TapmadProvider : MainAPI() {
 
     private val sections = listOf(
         Section("Free Movies", "$mainUrl/entertainment/movies", TvType.Movie),
-        Section("Free Entertainment", "$mainUrl/entertainment", TvType.TvSeries),
-        Section("Free Live TV", "$mainUrl/live-tv", TvType.Live),
+        Section("Free Entertainment", "$mainUrl/entertainment/shows", TvType.TvSeries),
+        Section("Free Live TV", "$mainUrl/live", TvType.Live),
         Section("Free Live Events", "$mainUrl/sports", TvType.Live)
     )
 
@@ -58,22 +58,36 @@ class TapmadProvider : MainAPI() {
     }
 
     private fun Element.cardContext(): String {
+        // Tapmad sometimes labels a complete row "Live Free" rather than each card.
+        // Read the card and its nearest semantic container, never the whole page/footer.
         val parts = mutableListOf<String>()
-        var node: Element? = this
-        repeat(3) {
+        parts += text()
+        listOf("class", "aria-label", "data-plan", "data-access", "data-content-type", "title")
+            .forEach { key -> parts += attr(key) }
+
+        var node = parent()
+        repeat(8) {
             val current = node ?: return@repeat
-            parts += current.text()
-            listOf("class", "aria-label", "data-plan", "data-access", "data-content-type", "title")
-                .forEach { key -> parts += current.attr(key) }
+            val marker = (current.className() + " " + current.id()).lowercase()
+            val heading = current.children().select("h1,h2,h3,h4,h5,[role=heading]").text()
+            if (heading.isNotBlank()) parts += heading
+            if (marker.contains("card") || marker.contains("item") ||
+                marker.contains("slide") || marker.contains("tile")) {
+                parts += current.text()
+                listOf("aria-label", "data-plan", "data-access", "data-content-type", "title")
+                    .forEach { key -> parts += current.attr(key) }
+                return parts.joinToString(" ").lowercase()
+            }
             node = current.parent()
         }
         return parts.joinToString(" ").lowercase()
     }
 
     private fun isExplicitlyFree(context: String): Boolean {
-        val paid = Regex("\\b(premium|subscribe|subscription|paid|locked|vip|rent|buy now)\\b", RegexOption.IGNORE_CASE)
+        val paid = Regex("\\b(premium|subscribe|subscription|paid|locked|vip|rent|buy now|subscribe to unlock)\\b", RegexOption.IGNORE_CASE)
         if (paid.containsMatchIn(context)) return false
-        return Regex("\\b(free|watch free|free to watch|free content|free episode|free live)\\b", RegexOption.IGNORE_CASE)
+        // A card qualifies only with a free badge or a nearby free-section heading.
+        return Regex("\\b(free|watch free|free to watch|free content|free episode|free live|live free|upcoming sports free)\\b", RegexOption.IGNORE_CASE)
             .containsMatchIn(context)
     }
 
