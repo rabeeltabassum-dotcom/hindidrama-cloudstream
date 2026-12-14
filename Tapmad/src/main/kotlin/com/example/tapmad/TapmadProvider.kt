@@ -81,23 +81,31 @@ class TapmadProvider : MainAPI() {
 
     private fun Element.isExplicitlyFreeCard(): Boolean {
         val paid = Regex("\\b(premium|subscribe|subscription|paid|locked|vip|rent|buy now|subscribe to unlock)\\b", RegexOption.IGNORE_CASE)
+        val free = Regex("\\b(free|watch free|free to watch|free content|free episode|free live|live free|upcoming sports free)\\b", RegexOption.IGNORE_CASE)
         val local = localCardContext()
         if (paid.containsMatchIn(local)) return false
+        if (free.containsMatchIn(local)) return true
 
-        val free = Regex("\\b(free|watch free|free to watch|free content|free episode|free live|live free|upcoming sports free)\\b", RegexOption.IGNORE_CASE)
-        // Tapmad may put the FREE label on a section heading rather than inside
-        // each card. Walk only nearby ancestors and inspect their headings/labels.
+        // The site often places the access label in a section heading beside
+        // the cards, not inside each clickable card. Inspect nearby ancestors.
         var node: Element? = this
-        repeat(6) {
+        repeat(8) {
             val current = node ?: return@repeat
-            val heading = current.select(":scope > h1,:scope > h2,:scope > h3,:scope > h4,:scope > h5,[role=heading]").text()
+            val headings = current.select("h1,h2,h3,h4,h5,h6,[role=heading]").eachText()
+            val headingText = headings.joinToString(" ").lowercase()
             val labels = listOf("class", "id", "aria-label", "title", "data-plan", "data-access")
-                .joinToString(" ") { key -> current.attr(key) }
-            if (free.containsMatchIn(heading + " " + labels)) return true
+                .joinToString(" ") { key -> current.attr(key) }.lowercase()
+            val context = "$headingText $labels"
+
+            // If a wrapper contains both free and premium headings, it is too
+            // broad to classify this card; continue towards a narrower parent.
+            val hasFree = free.containsMatchIn(context)
+            val hasPaid = paid.containsMatchIn(context)
+            if (hasPaid && !hasFree) return false
+            if (hasFree && !hasPaid) return true
             node = current.parent()
         }
-        // Keep explicit per-card free badges supported as well.
-        return free.containsMatchIn(local)
+        return false
     }
 
     private fun extractFreeCards(doc: org.jsoup.nodes.Document, pageUrl: String, type: TvType): List<SearchResponse> {
@@ -109,7 +117,7 @@ class TapmadProvider : MainAPI() {
             val image = anchor.selectFirst("img")
             val title = sequenceOf(
                 anchor.attr("title"),
-                image.attr("alt"),
+                image?.attr("alt").orEmpty(),
                 anchor.selectFirst("h1,h2,h3,h4,[class*=title]")?.text().orEmpty(),
                 anchor.text()
             ).map { it.trim() }.firstOrNull { it.length >= 2 } ?: return@forEach
