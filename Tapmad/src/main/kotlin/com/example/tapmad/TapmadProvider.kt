@@ -8,6 +8,7 @@ import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import org.jsoup.nodes.Element
 import java.net.URI
+import org.json.JSONObject
 
 /**
  * Tapmad public catalog browser.
@@ -159,6 +160,9 @@ class TapmadProvider : MainAPI() {
                 "$mainUrl/shows/pakistani-movies/3" to TvType.Movie,
                 "$mainUrl/shows/hollywood-dubbed-movies/1940" to TvType.Movie
             )
+            "$mainUrl/entertainment/shows" -> listOf(
+                section.url to TvType.TvSeries
+            )
             "$mainUrl/more/pakistani-interests/69/1" -> listOf(
                 section.url to TvType.Live,
                 "$mainUrl/more/get-the-latest-buzz/70/1" to TvType.Live,
@@ -166,6 +170,37 @@ class TapmadProvider : MainAPI() {
                 "$mainUrl/more/reality-learning/72/1" to TvType.Live
             )
             else -> listOf(section.url to section.type)
+        }
+    }
+
+    /**
+     * Supplement the sports shelf with public match metadata from the playlist
+     * project. It contains schedules/posters/IDs, not stream URLs or credentials.
+     * The Tapmad watch page remains the playback authority.
+     */
+    private suspend fun fetchSportsFeed(): List<SearchResponse> {
+        val feedUrl = "https://raw.githubusercontent.com/sm-monirulislam/Tapmad_Auto_Update_Playlist/main/tapmad_data.json"
+        return try {
+            val response = app.get(feedUrl, headers = headers)
+            if (!response.isSuccessful) return emptyList()
+            val root = JSONObject(response.text)
+            val matches = root.optJSONArray("matches") ?: return emptyList()
+            val results = linkedMapOf<String, SearchResponse>()
+            for (i in 0 until matches.length()) {
+                val match = matches.optJSONObject(i) ?: continue
+                val title = match.optString("title").trim()
+                val slug = match.optString("seo_title").trim()
+                val entityId = match.optLong("content_entity_id", 0L)
+                if (title.isBlank() || slug.isBlank() || entityId <= 0L) continue
+                val url = "$mainUrl/watch/$slug/$entityId"
+                val item = newMovieSearchResponse(title, url, TvType.Live)
+                item.posterUrl = match.optString("thumbnail").takeIf { it.startsWith("https://") }
+                item.plot = match.optString("description").takeIf { it.isNotBlank() }
+                results[url] = item
+            }
+            results.values.toList()
+        } catch (_: Exception) {
+            emptyList()
         }
     }
 
@@ -199,7 +234,31 @@ class TapmadProvider : MainAPI() {
                 }
             }
         }
+        if (section.url == "$mainUrl/sports") {
+            fetchSportsFeed().forEach { item ->
+                items.putIfAbsent(item.url.substringBefore('?').trimEnd('/'), item)
+            }
+        }
         return items.values.toList()
+    }
+
+    private fun mergeRows(
+        title: String,
+        headingRows: List<HomePageList>,
+        allItems: List<SearchResponse>
+    ): List<HomePageList> {
+        val rows = linkedMapOf<String, HomePageList>()
+        headingRows.forEach { row ->
+            if (row.list.isNotEmpty()) rows[row.name] = row
+        }
+        // Keep cards found by the category crawler even when the page has headings.
+        if (allItems.isNotEmpty()) {
+            val existing = rows.values.flatMap { it.list }.map { it.url.trimEnd('/') }.toSet()
+            val remaining = allItems.filter { it.url.trimEnd('/') !in existing }
+            if (remaining.isNotEmpty()) rows[title] = HomePageList(title, remaining)
+        }
+        if (rows.isEmpty()) rows[title] = HomePageList(title, allItems)
+        return rows.values.toList()
     }
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
@@ -208,16 +267,15 @@ class TapmadProvider : MainAPI() {
             val doc = fetchPage(selected.url)
             val headingRows = doc?.let { extractHeadingRows(it, selected.url, selected.type) }.orEmpty()
             val allItems = fetchSection(selected)
-            val rows = if (headingRows.isNotEmpty()) headingRows else listOf(HomePageList(selected.title, allItems))
-            return newHomePageResponse(rows, hasNext = false)
+            return newHomePageResponse(mergeRows(selected.title, headingRows, allItems), hasNext = false)
         }
 
         val rows = mutableListOf<HomePageList>()
         sections.forEach { section ->
             val doc = fetchPage(section.url)
             val headingRows = doc?.let { extractHeadingRows(it, section.url, section.type) }.orEmpty()
-            if (headingRows.isNotEmpty()) rows.addAll(headingRows)
-            else rows.add(HomePageList(section.title, fetchSection(section)))
+            val allItems = fetchSection(section)
+            rows.addAll(mergeRows(section.title, headingRows, allItems))
         }
         return newHomePageResponse(rows, hasNext = false)
     }
