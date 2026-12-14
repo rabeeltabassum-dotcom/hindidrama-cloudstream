@@ -227,7 +227,7 @@ class TapmadProvider : MainAPI() {
                 ?: Regex("(?i)(?:episode|ep)[\\s._-]*(\\d+)").find(path)
             if (episodeMatch != null || path.contains("/episode/")) {
                 val number = episodeMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
-                episodeRows[href] = Episode(data = href, name = label, episode = number)
+                episodeRows[href] = newEpisode(href, name = label, episode = number)
             }
         }
 
