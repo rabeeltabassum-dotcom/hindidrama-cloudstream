@@ -392,11 +392,32 @@ class TapmadProvider : MainAPI() {
             } catch (_: Exception) { null }
             val rangeSample = rangeProbe?.takeIf { it.isSuccessful }?.text?.take(4096).orEmpty()
             when {
-                rangeSample.contains("#EXTM3U") -> mediaCandidates.add(data)
-                rangeSample.contains("<MPD", true) && !rangeSample.contains("ContentProtection", true) -> mediaCandidates.add(data)
-                rangeSample.contains("ftyp") -> mediaCandidates.add(data)
+                rangeSample.contains("#EXTM3U") -> {
+                    callback(newExtractorLink("Tapmad", "Tapmad", data, ExtractorLinkType.M3U8) {
+                        this.referer = data
+                        this.quality = Qualities.Unknown.value
+                        this.headers = streamHeaders
+                    })
+                    return true
+                }
+                rangeSample.contains("<MPD", true) && !rangeSample.contains("ContentProtection", true) -> {
+                    callback(newExtractorLink("Tapmad", "Tapmad", data, ExtractorLinkType.DASH) {
+                        this.referer = data
+                        this.quality = Qualities.Unknown.value
+                        this.headers = streamHeaders
+                    })
+                    return true
+                }
+                rangeSample.contains("ftyp") -> {
+                    callback(newExtractorLink("Tapmad", "Tapmad", data, ExtractorLinkType.VIDEO) {
+                        this.referer = data
+                        this.quality = Qualities.Unknown.value
+                        this.headers = streamHeaders
+                    })
+                    return true
+                }
             }
-            val page = if (mediaCandidates.isEmpty()) fetchPage(data) else null
+            val page = fetchPage(data)
             page?.select("video[src], source[src], iframe[src], iframe[data-src]")?.forEach { element ->
                 val raw = element.attr("src").ifBlank { element.attr("data-src") }
                 resolveHttp(raw, data)?.let { url ->
