@@ -428,7 +428,7 @@ class TapmadProvider : MainAPI() {
             }
             page?.select("script[type=application/ld+json]")?.forEach { script ->
                 val json = script.data().ifBlank { script.html() }
-                Regex("""["'](?:contentUrl|contentURL|embedUrl|embedURL)["']\\s*:\\s*["']([^"']+)["']""")
+                Regex("""["'](?:contentUrl|contentURL|embedUrl|embedURL)["']\s*:\s*["']([^"']+)["']""")
                     .findAll(json).forEach { match ->
                         val url = resolveHttp(match.groupValues[1], data) ?: return@forEach
                         if (isDirectMedia(url)) mediaCandidates.add(url) else serverCandidates.add(url)
