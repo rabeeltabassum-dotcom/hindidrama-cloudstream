@@ -479,7 +479,7 @@ class HindiDramaProvider : MainAPI() {
                 (listOf("/e/", "/embed/", "/player/", "/watch/", "/video/", "/v/").any { lower.contains(it) } ||
                  listOf("byse", "lulu", "luplaylu", "vidhide", "vidhidepro", "filemoon", "dood", "voe", "streamtape", "mixdrop", "hydrax", "abyss", "morencius", "acek-cdn", "sssrr").any { lower.contains(it) })
         }.distinct().take(18)
-        val nestedCandidates = coroutineScope {
+        val nestedCandidatePairs = coroutineScope {
             nestedPlayerPages.map { pageUrl ->
                 async(Dispatchers.IO) {
                     try {
@@ -490,14 +490,15 @@ class HindiDramaProvider : MainAPI() {
                                 .firstOrNull { it.startsWith("http", true) || it.startsWith("/") }
                                 ?.let { resolveUrl(it, pageUrl) }
                         }
-                        controls + collectCandidateUrls(pageDoc, pageRes.text, pageUrl)
+                        (controls + collectCandidateUrls(pageDoc, pageRes.text, pageUrl)).distinct().map { it to pageUrl }
                     } catch (_: Exception) {
                         emptyList()
                     }
                 }
             }.awaitAll().flatten()
         }
-        allEmbeds.addAll(nestedCandidates.distinct())
+        val nestedReferers = nestedCandidatePairs.toMap()
+        allEmbeds.addAll(nestedCandidatePairs.map { it.first }.distinct())
 
         var foundAny = false
         var serverIndex = 1
@@ -513,7 +514,7 @@ class HindiDramaProvider : MainAPI() {
 
             if (embedUrl.contains(".m3u8", ignoreCase = true) || embedUrl.contains("/hls", ignoreCase = true)) {
                 val useLuluHeaders = embedUrl.contains("luplaylu", ignoreCase = true) || embedUrl.contains("lulu", ignoreCase = true)
-                val refHeader = if (useLuluHeaders) "https://luplaylu.com/" else data
+                val refHeader = if (useLuluHeaders) "https://luplaylu.com/" else (nestedReferers[embedUrl] ?: data)
                 val origHeader = if (useLuluHeaders) "https://luplaylu.com" else mainUrl
                 val hostLabel = try { java.net.URI(embedUrl).host?.removePrefix("www.") ?: "HLS" } catch (_: Exception) { "HLS" }
                 val label = "$name $hostLabel Server $serverIndex"
@@ -615,7 +616,7 @@ class HindiDramaProvider : MainAPI() {
             if (candidate == data) continue
             if (candidate.contains(".m3u8", ignoreCase = true) || candidate.contains(".vtt", ignoreCase = true)) continue
             try {
-                val extracted = loadExtractor(candidate, data, subtitleCallback, callback)
+                val extracted = loadExtractor(candidate, nestedReferers[candidate] ?: data, subtitleCallback, callback)
                 foundAny = foundAny || extracted
             } catch (_: Exception) {
                 // Unsupported embed: keep trying the remaining candidates.
