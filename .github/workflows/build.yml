@@ -57,7 +57,23 @@ jobs:
           sdkmanager --licenses > /dev/null 2>&1 || true
           cd $GITHUB_WORKSPACE/src
           chmod +x gradlew
-          ./gradlew make makePluginsJson --no-daemon
+          # JitPack snapshot metadata can be temporarily unavailable. Retry resolution
+          # with refreshed dependency metadata before failing the build.
+          for attempt in 1 2 3; do
+            if [ "$attempt" -eq 1 ]; then
+              ./gradlew make makePluginsJson --no-daemon
+            else
+              sleep 15
+              ./gradlew make makePluginsJson --no-daemon --refresh-dependencies
+            fi
+            result=$?
+            if [ "$result" -eq 0 ]; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit "$result"
+            fi
+          done
           find . -path "*/build/*.cs3" -exec cp {} $GITHUB_WORKSPACE/builds/ \; || true
           cp build/plugins.json $GITHUB_WORKSPACE/builds/
 
