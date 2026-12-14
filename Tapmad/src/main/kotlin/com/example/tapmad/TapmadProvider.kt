@@ -355,6 +355,7 @@ class TapmadProvider : MainAPI() {
     }
 
     // Playback path: direct media URL, then bounded Range sniffing for extensionless media.
+    // Hidden WebView/session-token interception is intentionally not used.
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
