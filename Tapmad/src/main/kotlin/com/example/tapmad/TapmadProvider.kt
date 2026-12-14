@@ -6,9 +6,9 @@ import org.jsoup.nodes.Element
 import java.net.URI
 
 /**
- * Public Tapmad catalog browser.
- * Lists public catalog entries without trying to predict their subscription tier.
- * Playback is left to Tapmad's official app/player and its own access checks.
+ * Tapmad public catalog browser.
+ * Category navigation follows Tapmad's public website routes. No subscription
+ * tier is used to hide catalog entries; Tapmad itself controls playback access.
  */
 class TapmadProvider : MainAPI() {
     override var mainUrl = "https://www.tapmad.com"
@@ -19,10 +19,12 @@ class TapmadProvider : MainAPI() {
 
     private data class Section(val title: String, val url: String, val type: TvType)
 
+    // Routes confirmed from Tapmad's public navigation/category pages.
     private val sections = listOf(
-        Section("Tapmad Home", mainUrl, TvType.Movie),
+        Section("Home · Quick Hits / Reels", mainUrl, TvType.Movie),
         Section("Movies", "$mainUrl/entertainment/movies", TvType.Movie),
-        Section("Entertainment", "$mainUrl/entertainment", TvType.TvSeries),
+        Section("Shows · Must-Watch Dramas · Originals · Urdu Dubbed", "$mainUrl/entertainment/shows", TvType.TvSeries),
+        Section("Kids", "$mainUrl/entertainment/kids", TvType.TvSeries),
         Section("Live TV", "$mainUrl/live", TvType.Live),
         Section("Sports & Live Events", "$mainUrl/sports", TvType.Live)
     )
@@ -34,13 +36,7 @@ class TapmadProvider : MainAPI() {
         "Referer" to "$mainUrl/"
     )
 
-    override val mainPage = mainPageOf(
-        sections[0].url to sections[0].title,
-        sections[1].url to sections[1].title,
-        sections[2].url to sections[2].title,
-        sections[3].url to sections[3].title,
-        sections[4].url to sections[4].title
-    )
+    override val mainPage = mainPageOf(*sections.map { it.url to it.title }.toTypedArray())
 
     private fun absoluteUrl(raw: String, base: String): String? {
         if (raw.isBlank() || raw.startsWith("javascript:", true) || raw.startsWith("data:", true) || raw.startsWith("#")) return null
@@ -54,54 +50,94 @@ class TapmadProvider : MainAPI() {
     private fun inferType(url: String, fallback: TvType): TvType {
         val path = url.lowercase()
         return when {
-            path.contains("live") || path.contains("channel") || path.contains("sports") || path.contains("watch/") -> TvType.Live
-            path.contains("drama") || path.contains("show") || path.contains("series") || path.contains("episode") -> TvType.TvSeries
+            path.contains("live") || path.contains("channel") || path.contains("sports") || path.contains("sport") || path.contains("watch/") -> TvType.Live
+            path.contains("drama") || path.contains("show") || path.contains("series") || path.contains("episode") || path.contains("kids") -> TvType.TvSeries
             path.contains("movie") || path.contains("film") -> TvType.Movie
             else -> fallback
         }
     }
 
-    private fun Element.cardTitle(): String {
+    private fun Element.toCatalogItem(pageUrl: String, fallback: TvType): SearchResponse? {
+        val href = absoluteUrl(attr("href"), pageUrl) ?: return null
+        val clean = href.trimEnd('/')
+        if (clean == pageUrl.trimEnd('/') || sections.any { it.url.trimEnd('/') == clean }) return null
+
         val image = selectFirst("img")
-        return sequenceOf(
+        val title = sequenceOf(
             attr("title"),
             attr("aria-label"),
             selectFirst("h1,h2,h3,h4,h5,[class*=title]")?.text().orEmpty(),
             image?.attr("alt").orEmpty(),
             text()
         ).map { it.trim().replace(Regex("\\s+"), " ") }
-            .firstOrNull { it.length >= 2 && it.length <= 180 }.orEmpty()
+            .firstOrNull { it.length in 2..180 } ?: return null
+
+        val path = URI(href).path.orEmpty().lowercase()
+        if (path.startsWith("/legal-center") || path.startsWith("/blog") ||
+            path.startsWith("/search") || path.startsWith("/contact") ||
+            path.startsWith("/privacy") || path.startsWith("/terms")) return null
+        if (image == null && selectFirst("h1,h2,h3,h4,h5,[class*=title]") == null &&
+            text().trim().length > 90) return null
+
+        val type = inferType(href, fallback)
+        val item = when (type) {
+            TvType.Live -> newMovieSearchResponse(title, href, TvType.Live)
+            TvType.TvSeries -> newTvSeriesSearchResponse(title, href, TvType.TvSeries)
+            else -> newMovieSearchResponse(title, href, TvType.Movie)
+        }
+        item.posterUrl = image?.let {
+            sequenceOf(it.attr("data-src"), it.attr("data-lazy-src"), it.attr("data-original"), it.attr("src"))
+                .mapNotNull { raw -> absoluteUrl(raw, pageUrl) }.firstOrNull()
+        }
+        return item
     }
 
     private fun extractCatalog(doc: org.jsoup.nodes.Document, pageUrl: String, fallback: TvType): List<SearchResponse> {
         val found = linkedMapOf<String, SearchResponse>()
         doc.select("a[href]").forEach { anchor ->
-            val href = absoluteUrl(anchor.attr("href"), pageUrl) ?: return@forEach
-            val clean = href.trimEnd('/')
-            if (clean == pageUrl.trimEnd('/') || sections.any { it.url.trimEnd('/') == clean }) return@forEach
-
-            val title = anchor.cardTitle()
-            if (title.isBlank()) return@forEach
-
-            // Ignore obvious utility/navigation links, but do not inspect or filter
-            // FREE/PREMIUM labels. The title and public detail URL are catalog data.
-            val path = URI(href).path.orEmpty().lowercase()
-            if (path in listOf("/legal-center", "/blog", "/search", "/contact-us", "/privacy-policy", "/terms")) return@forEach
-            if (anchor.selectFirst("img") == null && anchor.selectFirst("h1,h2,h3,h4,h5,[class*=title]") == null && anchor.text().trim().length > 90) return@forEach
-
-            val type = inferType(href, fallback)
-            val response = when (type) {
-                TvType.Live -> newMovieSearchResponse(title, href, TvType.Live)
-                TvType.TvSeries -> newTvSeriesSearchResponse(title, href, TvType.TvSeries)
-                else -> newMovieSearchResponse(title, href, TvType.Movie)
-            }
-            response.posterUrl = anchor.selectFirst("img")?.let { img ->
-                sequenceOf(img.attr("data-src"), img.attr("data-lazy-src"), img.attr("data-original"), img.attr("src"))
-                    .mapNotNull { absoluteUrl(it, pageUrl) }.firstOrNull()
-            }
-            found[clean] = response
+            val item = anchor.toCatalogItem(pageUrl, fallback) ?: return@forEach
+            found[item.url.substringBefore('?').trimEnd('/')] = item
         }
         return found.values.toList()
+    }
+
+    /**
+     * Turn the site's own visible content headings into CloudStream rows.
+     * This lets headings such as Originals / Must-Watch Dramas / For The Kids
+     * retain their category names instead of flattening the whole page.
+     */
+    private fun extractHeadingRows(
+        doc: org.jsoup.nodes.Document,
+        pageUrl: String,
+        fallback: TvType
+    ): List<HomePageList> {
+        val rows = linkedMapOf<String, HomePageList>()
+        doc.select("h1,h2,h3,h4,[role=heading]").forEach { heading ->
+            val label = heading.text().trim().replace(Regex("\\s+"), " ")
+            if (label.length !in 2..70) return@forEach
+            var container: Element? = heading.parent()
+            var chosen: Element? = null
+            repeat(5) {
+                val current = container ?: return@repeat
+                val marker = (current.className() + " " + current.id()).lowercase()
+                if ((marker.contains("section") || marker.contains("slider") ||
+                    marker.contains("swiper") || marker.contains("carousel") ||
+                    marker.contains("row") || marker.contains("grid")) &&
+                    current.select("a[href]").isNotEmpty()) {
+                    chosen = current
+                    return@forEach
+                }
+                container = current.parent()
+            }
+            val scope = chosen ?: heading.parent()
+            val items = linkedMapOf<String, SearchResponse>()
+            scope?.select("a[href]")?.forEach { anchor ->
+                val item = anchor.toCatalogItem(pageUrl, fallback) ?: return@forEach
+                items[item.url.substringBefore('?').trimEnd('/')] = item
+            }
+            if (items.isNotEmpty()) rows[label] = HomePageList(label, items.values.toList())
+        }
+        return rows.values.toList()
     }
 
     private suspend fun fetchPage(url: String): org.jsoup.nodes.Document? = try {
@@ -112,17 +148,19 @@ class TapmadProvider : MainAPI() {
     private suspend fun fetchSection(section: Section): List<SearchResponse> {
         val doc = fetchPage(section.url) ?: return emptyList()
         val items = linkedMapOf<String, SearchResponse>()
-        extractCatalog(doc, section.url, section.type).forEach { items[it.url.substringBefore('?').trimEnd('/')] = it }
+        extractCatalog(doc, section.url, section.type).forEach {
+            items[it.url.substringBefore('?').trimEnd('/')] = it
+        }
 
-        // Discover additional public catalog/category pages linked from Tapmad itself.
+        // Follow public category links exposed by the page itself (bounded depth/count).
         val discovered = doc.select("a[href]").mapNotNull { anchor ->
             val url = absoluteUrl(anchor.attr("href"), section.url) ?: return@mapNotNull null
             val path = URI(url).path.orEmpty().lowercase()
-            val relevant = listOf("entertain", "movie", "drama", "show", "series", "live", "sport", "channel", "kids", "music")
+            val relevant = listOf("entertain", "movie", "drama", "show", "series", "live", "sport", "channel", "kids", "music", "reel")
                 .any { path.contains(it) }
-            if (!relevant || url.trimEnd('/') == section.url.trimEnd('/') || sections.any { it.url.trimEnd('/') == url.trimEnd('/') }) null
-            else url
-        }.distinct().take(20)
+            if (!relevant || url.trimEnd('/') == section.url.trimEnd('/') ||
+                sections.any { it.url.trimEnd('/') == url.trimEnd('/') }) null else url
+        }.distinct().take(25)
 
         discovered.forEach { url ->
             val child = fetchPage(url) ?: return@forEach
@@ -136,9 +174,20 @@ class TapmadProvider : MainAPI() {
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val selected = sections.firstOrNull { it.url == request.data }
         if (selected != null) {
-            return newHomePageResponse(HomePageList(selected.title, fetchSection(selected)), hasNext = false)
+            val doc = fetchPage(selected.url)
+            val headingRows = doc?.let { extractHeadingRows(it, selected.url, selected.type) }.orEmpty()
+            val allItems = fetchSection(selected)
+            val rows = if (headingRows.isNotEmpty()) headingRows else listOf(HomePageList(selected.title, allItems))
+            return newHomePageResponse(rows, hasNext = false)
         }
-        val rows = sections.map { section -> HomePageList(section.title, fetchSection(section)) }
+
+        val rows = mutableListOf<HomePageList>()
+        sections.forEach { section ->
+            val doc = fetchPage(section.url)
+            val headingRows = doc?.let { extractHeadingRows(it, section.url, section.type) }.orEmpty()
+            if (headingRows.isNotEmpty()) rows.addAll(headingRows)
+            else rows.add(HomePageList(section.title, fetchSection(section)))
+        }
         return newHomePageResponse(rows, hasNext = false)
     }
 
@@ -181,7 +230,7 @@ class TapmadProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        // Let Tapmad's official player enforce its free/subscription access rules.
+        // Playback remains under Tapmad's official player and entitlement checks.
         return false
     }
 }
