@@ -275,7 +275,7 @@ class TapmadProvider : MainAPI() {
             absoluteUrl(element.attr("src"), data)?.let { candidates.add(it) }
         }
         val html = page?.html().orEmpty()
-        Regex("""https?://[^"'\\s<>]+?\\.m3u8(?:\\?[^"'\\s<>]*)?""", RegexOption.IGNORE_CASE)
+        Regex("""https?://[^"'\s<>]+?\.m3u8(?:\?[^"'\s<>]*)?""", RegexOption.IGNORE_CASE)
             .findAll(html)
             .map { it.value.replace("&amp;", "&") }
             .forEach { candidates.add(it) }
