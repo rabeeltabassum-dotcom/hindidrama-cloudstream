@@ -360,10 +360,17 @@ class HindiDramaProvider : MainAPI() {
             doc.select("iframe[src], video[src], source[src]").mapNotNull {
                 resolveUrl(it.attr("src"), data)
             }).distinct()
+        // Turbo/hidden-browser logs show that HindiDrama's JavaScript player
+        // creates this frame dynamically. Static HTTP parsing does not see it,
+        // so construct the same tvshow_srv frame URL from the episode slug.
+        val episodeSlug = data.substringBefore('?').trimEnd('/').substringAfterLast('/')
+        val turboPlayerFrame = "$mainUrl/embed/tvshow_srv?search=${URLEncoder.encode(episodeSlug, StandardCharsets.UTF_8.toString())}"
+
         // Fetch iframe pages even when their URL has no obvious "player/embed" keyword.
         val iframePages = doc.select("iframe[src], iframe[data-src]").mapNotNull { frame ->
             resolveUrl(frame.attr("data-src").ifBlank { frame.attr("src") }, data)
         }
+        val playerFramePages = (listOf(turboPlayerFrame) + iframePages).distinct()
         val keywordPlayerPages = initialCandidates.filter { candidate ->
             !candidate.contains(".m3u8", ignoreCase = true) &&
                 !candidate.contains("/hls", ignoreCase = true) &&
@@ -379,7 +386,7 @@ class HindiDramaProvider : MainAPI() {
         }
         // Avoid fetching ordinary episode/watch navigation URLs as iframes. Those
         // sequential requests were adding 10-30 seconds without finding streams.
-        val extraPlayerPages = (iframePages + keywordPlayerPages).distinct().take(5)
+        val extraPlayerPages = (playerFramePages + keywordPlayerPages).distinct().take(6)
 
         // HindiDrama keeps the actual alternative host links on a separate
         // /download/tvshow_srv page. Follow that page before trying extractors.
@@ -390,7 +397,7 @@ class HindiDramaProvider : MainAPI() {
             ) href else null
         }.distinct().take(4)
 
-        val allEmbeds = initialCandidates.toMutableList()
+        val allEmbeds = (initialCandidates + playerFramePages).toMutableList()
         for (downloadPageUrl in downloadServerPages) {
             try {
                 val downloadRes = app.get(
