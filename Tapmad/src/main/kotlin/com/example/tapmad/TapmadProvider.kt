@@ -483,6 +483,7 @@ class TapmadProvider : MainAPI() {
         }
 
         var found = false
+        val initiallyFoundMedia = mediaCandidates.toSet()
         mediaCandidates.forEach { candidate ->
             val lower = candidate.substringBefore('?').lowercase()
             when {
@@ -564,38 +565,69 @@ class TapmadProvider : MainAPI() {
             }
         }
 
-        // Process any direct media URLs found inside public embed wrappers.
-        mediaCandidates.toList().forEach { candidate ->
-            if (candidate in discoveredServers) return@forEach
+        // Process direct media discovered in nested public embed wrappers.
+        mediaCandidates.toList().filterNot { it in initiallyFoundMedia }.forEach { candidate ->
             val lower = candidate.substringBefore('?').lowercase()
-            if (!lower.endsWith(".m3u8") && !lower.endsWith(".mpd") &&
-                !Regex("""(?i)\\.(?:mp4|mkv|webm|mov|m4v)(?:$|[?#])""").containsMatchIn(candidate)) {
-                val sample = try {
-                    app.get(candidate, headers = streamHeaders + mapOf("Range" to "bytes=0-2047"))
-                } catch (_: Exception) { null }
-                val body = sample?.takeIf { it.isSuccessful }?.text?.take(4096).orEmpty()
-                when {
-                    body.contains("#EXTM3U") -> {
+            when {
+                lower.endsWith(".mp4") || lower.endsWith(".mkv") || lower.endsWith(".webm") ||
+                    lower.endsWith(".mov") || lower.endsWith(".m4v") -> {
+                    callback(newExtractorLink("Tapmad", "Tapmad", candidate, ExtractorLinkType.VIDEO) {
+                        this.referer = data; this.quality = Qualities.Unknown.value; this.headers = streamHeaders
+                    }); found = true
+                }
+                lower.endsWith(".m3u8") -> {
+                    val manifest = try { app.get(candidate, headers = streamHeaders) } catch (_: Exception) { null }
+                    val body = manifest?.takeIf { it.isSuccessful }?.text.orEmpty()
+                    if (body.contains("#EXTM3U")) {
                         callback(newExtractorLink("Tapmad", "Tapmad", candidate, ExtractorLinkType.M3U8) {
                             this.referer = data; this.quality = Qualities.Unknown.value; this.headers = streamHeaders
                         }); found = true
                     }
-                    body.contains("<MPD", true) && !body.contains("ContentProtection", true) -> {
+                }
+                lower.endsWith(".mpd") -> {
+                    val manifest = try { app.get(candidate, headers = streamHeaders) } catch (_: Exception) { null }
+                    val body = manifest?.takeIf { it.isSuccessful }?.text.orEmpty()
+                    if (body.contains("<MPD", true) && !body.contains("ContentProtection", true)) {
                         callback(newExtractorLink("Tapmad", "Tapmad", candidate, ExtractorLinkType.DASH) {
                             this.referer = data; this.quality = Qualities.Unknown.value; this.headers = streamHeaders
                         }); found = true
                     }
-                    body.contains("ftyp") -> {
-                        callback(newExtractorLink("Tapmad", "Tapmad", candidate, ExtractorLinkType.VIDEO) {
-                            this.referer = data; this.quality = Qualities.Unknown.value; this.headers = streamHeaders
-                        }); found = true
+                }
+                else -> {
+                    val sample = try {
+                        app.get(candidate, headers = streamHeaders + mapOf("Range" to "bytes=0-2047"))
+                    } catch (_: Exception) { null }
+                    val body = sample?.takeIf { it.isSuccessful }?.text?.take(4096).orEmpty()
+                    when {
+                        body.contains("#EXTM3U") -> {
+                            callback(newExtractorLink("Tapmad", "Tapmad", candidate, ExtractorLinkType.M3U8) {
+                                this.referer = data; this.quality = Qualities.Unknown.value; this.headers = streamHeaders
+                            }); found = true
+                        }
+                        body.contains("<MPD", true) && !body.contains("ContentProtection", true) -> {
+                            callback(newExtractorLink("Tapmad", "Tapmad", candidate, ExtractorLinkType.DASH) {
+                                this.referer = data; this.quality = Qualities.Unknown.value; this.headers = streamHeaders
+                            }); found = true
+                        }
+                        body.contains("ftyp") -> {
+                            callback(newExtractorLink("Tapmad", "Tapmad", candidate, ExtractorLinkType.VIDEO) {
+                                this.referer = data; this.quality = Qualities.Unknown.value; this.headers = streamHeaders
+                            }); found = true
+                        }
                     }
                 }
             }
         }
 
+        // Try newly discovered nested server pages too, avoiding repeat attempts.
+        serverCandidates.toList().filterNot { it in discoveredServers }.take(8).forEach { nestedServer ->
+            try {
+                if (loadExtractor(nestedServer, data, subtitleCallback, callback)) found = true
+            } catch (_: Exception) { }
+        }
+
         // If a candidate is extensionless, use a bounded Range request to identify media by response.
-        serverCandidates.take(4).forEach { candidate ->
+        serverCandidates.toList().take(4).forEach { candidate ->
             val probe = try {
                 app.get(candidate, headers = streamHeaders + mapOf("Range" to "bytes=0-2047"))
             } catch (_: Exception) { null }
