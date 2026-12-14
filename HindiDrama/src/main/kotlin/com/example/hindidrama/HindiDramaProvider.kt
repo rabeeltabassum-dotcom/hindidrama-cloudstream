@@ -418,9 +418,9 @@ class HindiDramaProvider : MainAPI() {
                             headers = defaultHeaders + mapOf("Referer" to data)
                         )
                         val downloadDoc = downloadRes.document
-                        val serverEntries = downloadDoc.select("a[href], a[data-href], a[data-url], [onclick]").mapNotNull { entry ->
+                        val serverEntries = downloadDoc.select("a, button, input, option, [role=button], [data-href], [data-url], [data-src], [data-link], [data-embed], [data-iframe], [onclick]").mapNotNull { entry ->
                             val raw = entry.attr("data-href").ifBlank {
-                                entry.attr("data-url").ifBlank { entry.attr("href") }
+                                entry.attr("data-url").ifBlank { entry.attr("data-link").ifBlank { entry.attr("data-embed").ifBlank { entry.attr("data-iframe").ifBlank { entry.attr("data-src").ifBlank { entry.attr("href").ifBlank { entry.attr("value") } } } } } }
                             }
                             resolveUrl(raw, downloadPageUrl)
                         }
