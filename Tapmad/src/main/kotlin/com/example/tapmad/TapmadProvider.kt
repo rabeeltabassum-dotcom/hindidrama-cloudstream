@@ -392,6 +392,6 @@ class TapmadProvider : MainAPI() {
 
         // No public media URL was exposed and the plugin API has no supported
         // browser-launch hook. Do not report a fake playable source.
-        false
+        return false
     }
 }
