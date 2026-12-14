@@ -398,6 +398,8 @@ class HindiDramaProvider : MainAPI() {
         }.distinct().take(4)
 
         val allEmbeds = (initialCandidates + playerFramePages).toMutableList()
+        val embedReferers = linkedMapOf<String, String>()
+        (initialCandidates + playerFramePages).forEach { embedReferers[it] = data }
         for (downloadPageUrl in downloadServerPages) {
             try {
                 val downloadRes = app.get(
@@ -415,9 +417,10 @@ class HindiDramaProvider : MainAPI() {
                     resolveUrl(raw, downloadPageUrl)
                 }
                 allEmbeds.addAll(serverEntries)
-                allEmbeds.addAll(
-                    collectCandidateUrls(downloadDoc, downloadRes.text, downloadPageUrl)
-                )
+                serverEntries.forEach { embedReferers[it] = downloadPageUrl }
+                val pageCandidates = collectCandidateUrls(downloadDoc, downloadRes.text, downloadPageUrl)
+                allEmbeds.addAll(pageCandidates)
+                pageCandidates.forEach { embedReferers[it] = downloadPageUrl }
             } catch (_: Exception) {
                 // Continue with iframe and other player candidates if the server list is unavailable.
             }
@@ -457,8 +460,53 @@ class HindiDramaProvider : MainAPI() {
                     resolveUrl(raw, subPageUrl)
                 }
                 allEmbeds.addAll(serverControls)
-                allEmbeds.addAll(collectCandidateUrls(subDoc, subRes.text, subPageUrl))
+                serverControls.forEach { embedReferers[it] = subPageUrl }
+                val pageCandidates = collectCandidateUrls(subDoc, subRes.text, subPageUrl)
+                allEmbeds.addAll(pageCandidates)
+                pageCandidates.forEach { embedReferers[it] = subPageUrl }
             } catch (_: Exception) {
+            }
+        }
+
+        // Crawl one additional layer of discovered player pages. Several server
+        // buttons lead to an intermediate embed page which then contains the real
+        // iframe/player URL; delegating only the first page hides those alternatives.
+        val alreadyFetchedPages = (extraPlayerPages + downloadServerPages).toMutableSet()
+        val crawlSeeds = allEmbeds.distinct().filter { candidate ->
+            val path = candidate.substringBefore('?').lowercase()
+            val isMedia = path.endsWith(".m3u8") || path.endsWith(".mp4") ||
+                path.endsWith(".mkv") || path.endsWith(".webm") ||
+                path.endsWith(".mpd") || path.endsWith(".vtt") ||
+                path.endsWith(".jpg") || path.endsWith(".png")
+            val isPlayerPath = listOf("/e/", "/embed/", "/player/", "/watch/", "/video/", "/v/")
+                .any { path.contains(it) }
+            val isKnownPlayerHost = listOf(
+                "byse", "lulu", "luplaylu", "vidhide", "vidhidepro", "filemoon",
+                "dood", "voe", "streamtape", "mixdrop", "hydrax", "abyss",
+                "morencius", "acek-cdn", "sssrr"
+            ).any { candidate.contains(it, ignoreCase = true) }
+            !isMedia && (isPlayerPath || isKnownPlayerHost)
+        }.take(18)
+
+        for (pageCandidate in crawlSeeds) {
+            if (!alreadyFetchedPages.add(pageCandidate)) continue
+            try {
+                val parentReferer = embedReferers[pageCandidate] ?: data
+                val pageRes = app.get(
+                    pageCandidate,
+                    headers = defaultHeaders + mapOf("Referer" to parentReferer)
+                )
+                val pageDoc = pageRes.document
+                val nestedCandidates = collectCandidateUrls(pageDoc, pageRes.text, pageCandidate) +
+                    pageDoc.select("iframe[src], iframe[data-src], video[src], source[src]").mapNotNull { frame ->
+                        resolveUrl(frame.attr("data-src").ifBlank { frame.attr("src") }, pageCandidate)
+                    }
+                nestedCandidates.distinct().forEach { nested ->
+                    if (nested !in allEmbeds) allEmbeds.add(nested)
+                    embedReferers.putIfAbsent(nested, pageCandidate)
+                }
+            } catch (_: Exception) {
+                // One unavailable server must not prevent discovery of the others.
             }
         }
 
@@ -611,7 +659,7 @@ class HindiDramaProvider : MainAPI() {
             if (candidate == data) continue
             if (candidate.contains(".m3u8", ignoreCase = true) || candidate.contains(".vtt", ignoreCase = true)) continue
             try {
-                val extracted = loadExtractor(candidate, data, subtitleCallback, callback)
+                val extracted = loadExtractor(candidate, embedReferers[candidate] ?: data, subtitleCallback, callback)
                 foundAny = foundAny || extracted
             } catch (_: Exception) {
                 // Unsupported embed: keep trying the remaining candidates.
