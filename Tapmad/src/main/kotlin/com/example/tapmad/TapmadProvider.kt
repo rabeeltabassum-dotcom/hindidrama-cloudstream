@@ -480,6 +480,45 @@ class TapmadProvider : MainAPI() {
                     if (!isDirectMedia(url) && !url.contains("doubleclick", true) &&
                         !url.contains("googlesyndication", true)) serverCandidates.add(url)
                 }
+
+            // Tapmad can keep player configuration in inline JSON or public JS bundles.
+            // Inspect a small number of same-page script assets for openly exposed media URLs.
+            val scriptAssets = page?.select("script[src]")?.mapNotNull { script ->
+                resolveHttp(script.attr("src"), data)
+            }?.distinct()?.take(6).orEmpty()
+            val playerConfigPattern = Regex(
+                """(?i)["'](?:src|file|url|hls|dash|stream|video|manifest|playback_url|stream_url|video_url)["']\\s*[:=]\\s*["']([^"']+)["']"""
+            )
+            val scriptBodies = mutableListOf<String>()
+            page?.select("script:not([src])")?.forEach { script ->
+                val body = script.data().ifBlank { script.html() }
+                if (body.isNotBlank()) scriptBodies.add(body)
+            }
+            scriptAssets.forEach { scriptUrl ->
+                try {
+                    val response = app.get(scriptUrl, headers = streamHeaders)
+                    if (response.isSuccessful) scriptBodies.add(response.text.take(1_500_000))
+                } catch (_: Exception) { }
+            }
+            scriptBodies.forEach { scriptBody ->
+                val normalized = scriptBody.replace("\\\\/", "/")
+                    .replace("\\\\u0026", "&").replace("&amp;", "&")
+                playerConfigPattern.findAll(normalized).forEach { match ->
+                    val candidate = resolveHttp(match.groupValues[1], data) ?: return@forEach
+                    if (isDirectMedia(candidate)) mediaCandidates.add(candidate)
+                    else {
+                        val path = try { URI(candidate).path.orEmpty().lowercase() } catch (_: Exception) { "" }
+                        if (path.contains("embed") || path.contains("player") ||
+                            path.contains("watch") || path.contains("video")) serverCandidates.add(candidate)
+                    }
+                }
+                Regex(
+                    """https?://[^"'\\s<>]+?\\.(?:mp4|m3u8|mpd|mkv|webm|mov|m4v)(?:\\?[^"'\\s<>]*)?""",
+                    RegexOption.IGNORE_CASE
+                ).findAll(normalized).forEach { match ->
+                    mediaCandidates.add(match.value.trimEnd(',', ';', ')', ']'))
+                }
+            }
         }
 
         var found = false
