@@ -42,9 +42,13 @@ class TapmadProvider : MainAPI() {
     )
 
     private val headers = mapOf(
-        "User-Agent" to "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36",
-        "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "User-Agent" to "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
+        "Accept" to "*/*",
         "Accept-Language" to "en-US,en;q=0.9",
+        "Origin" to mainUrl,
+        "sec-ch-ua" to "\"Chromium\";v=\"120\", \"Google Chrome\";v=\"120\", \"Not_A Brand\";v=\"99\"",
+        "sec-ch-ua-mobile" to "?1",
+        "sec-ch-ua-platform" to "\"Android\"",
         "Referer" to "$mainUrl/"
     )
 
@@ -364,22 +368,50 @@ class TapmadProvider : MainAPI() {
             absoluteUrl(element.attr("src"), data)?.let { candidates.add(it) }
         }
         val html = page?.html().orEmpty()
+        val normalizedHtml = html.replace("\\/", "/").replace("\\u0026", "&").replace("&amp;", "&")
         Regex("""https?://[^"'\s<>]+?\.m3u8(?:\?[^"'\s<>]*)?""", RegexOption.IGNORE_CASE)
-            .findAll(html)
-            .map { it.value.replace("&amp;", "&") }
+            .findAll(normalizedHtml)
+            .map { it.value.trimEnd(',', ';', ')', ']') }
             .forEach { candidates.add(it) }
 
+        val streamHeaders = headers + mapOf("Referer" to data, "Origin" to mainUrl)
         var found = false
         candidates.forEach { candidate ->
             if (candidate.contains(".m3u8", true)) {
-                callback(
-                    newExtractorLink("Tapmad", "Tapmad", candidate, ExtractorLinkType.M3U8) {
+                // Resolve public HLS master playlists and omit variants that return 404.
+                val master = try { app.get(candidate, headers = streamHeaders) } catch (_: Exception) { null }
+                val body = master?.takeIf { it.isSuccessful }?.text().orEmpty()
+                val variants = linkedMapOf<String, Int?>()
+                if (body.contains("#EXT-X-STREAM-INF", true)) {
+                    val lines = body.lines()
+                    for (i in lines.indices) {
+                        if (!lines[i].startsWith("#EXT-X-STREAM-INF", true)) continue
+                        val info = lines[i]
+                        val uriLine = lines.drop(i + 1).firstOrNull { it.isNotBlank() && !it.trimStart().startsWith("#") } ?: continue
+                        val height = Regex("""RESOLUTION=\d+x(\d+)""").find(info)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                        try { variants[URI(candidate).resolve(uriLine.trim()).toString()] = height } catch (_: Exception) { }
+                    }
+                }
+                if (variants.isEmpty()) {
+                    callback(newExtractorLink("Tapmad", "Tapmad", candidate, ExtractorLinkType.M3U8) {
                         this.referer = data
                         this.quality = Qualities.Unknown.value
-                        this.headers = headers
+                        this.headers = streamHeaders
+                    })
+                    found = true
+                } else {
+                    variants.forEach { (variant, height) ->
+                        val probe = try { app.get(variant, headers = streamHeaders) } catch (_: Exception) { null }
+                        if (probe?.isSuccessful == true && probe.text().contains("#EXTM3U")) {
+                            callback(newExtractorLink("Tapmad", "Tapmad", variant, ExtractorLinkType.M3U8) {
+                                this.referer = data
+                                this.quality = height?.let { Qualities.getByHeight(it).value } ?: Qualities.Unknown.value
+                                this.headers = streamHeaders
+                            })
+                            found = true
+                        }
                     }
-                )
-                found = true
+                }
             } else if (loadExtractor(candidate, data, subtitleCallback, callback)) {
                 found = true
             }
