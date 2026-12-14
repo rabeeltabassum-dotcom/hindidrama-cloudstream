@@ -472,6 +472,33 @@ class HindiDramaProvider : MainAPI() {
         }
         allEmbeds.addAll(fetchedCandidates.distinct())
 
+        // Discover nested player pages used by alternate server buttons.
+        val nestedPlayerPages = allEmbeds.distinct().filter { candidate ->
+            val lower = candidate.lowercase()
+            !lower.contains(".m3u8") && !lower.endsWith(".txt") && !lower.endsWith(".vtt") && !lower.contains("/hls") &&
+                (listOf("/e/", "/embed/", "/player/", "/watch/", "/video/", "/v/").any { lower.contains(it) } ||
+                 listOf("byse", "lulu", "luplaylu", "vidhide", "vidhidepro", "filemoon", "dood", "voe", "streamtape", "mixdrop", "hydrax", "abyss", "morencius", "acek-cdn", "sssrr").any { lower.contains(it) })
+        }.distinct().take(18)
+        val nestedCandidates = coroutineScope {
+            nestedPlayerPages.map { pageUrl ->
+                async(Dispatchers.IO) {
+                    try {
+                        val pageRes = app.get(pageUrl, headers = defaultHeaders + mapOf("Referer" to data))
+                        val pageDoc = pageRes.document
+                        val controls = pageDoc.select("a, button, input, option, [data-href], [data-url], [data-src], [data-link], [data-embed], [data-iframe], [onclick]").mapNotNull { el ->
+                            sequenceOf(el.attr("data-href"), el.attr("data-url"), el.attr("data-link"), el.attr("data-embed"), el.attr("data-iframe"), el.attr("data-src"), el.attr("href"), el.attr("src"), el.attr("value"))
+                                .firstOrNull { it.startsWith("http", true) || it.startsWith("/") }
+                                ?.let { resolveUrl(it, pageUrl) }
+                        }
+                        controls + collectCandidateUrls(pageDoc, pageRes.text, pageUrl)
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                }
+            }.awaitAll().flatten()
+        }
+        allEmbeds.addAll(nestedCandidates.distinct())
+
         var foundAny = false
         var serverIndex = 1
 
