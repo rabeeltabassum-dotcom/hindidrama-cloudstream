@@ -462,15 +462,23 @@ class HindiDramaProvider : MainAPI() {
             }
         }
 
-        // Follow alternate server/player pages one level deeper. Keep the
-        // parent page as Referer so hosts that validate embed origin can play.
+        // Follow only a few genuine embed/player pages. Do not crawl direct
+        // CDN/media URLs (sssrr, morencius, acek-cdn): those requests are slow
+        // or return 403 and can consume the entire CloudStream 40-second budget.
+        // Keep the parent page as Referer for hosts that validate embed origin.
         val nestedReferers = linkedMapOf<String, String>()
         val nestedPlayerPages = allEmbeds.distinct().filter { candidate ->
             val lower = candidate.lowercase()
-            !lower.contains(".m3u8") && !lower.endsWith(".txt") && !lower.endsWith(".vtt") && !lower.contains("/hls") &&
-                (listOf("/e/", "/embed/", "/player/", "/watch/", "/video/", "/v/").any { lower.contains(it) } ||
-                 listOf("byse", "lulu", "luplaylu", "vidhide", "vidhidepro", "filemoon", "dood", "voe", "streamtape", "mixdrop", "hydrax", "abyss", "morencius", "acek-cdn", "sssrr").any { lower.contains(it) })
-        }.distinct().take(18)
+            val isDirectStreamOrCdn = lower.contains(".m3u8") || lower.endsWith(".txt") ||
+                lower.endsWith(".vtt") || lower.contains("/hls") ||
+                listOf("sssrr.org", "morencius.com", "acek-cdn.com", "tnmr.org").any { lower.contains(it) }
+            val isPlayerRoute = listOf("/e/", "/embed/", "/player/").any { lower.contains(it) }
+            val isKnownEmbedHost = listOf(
+                "byse", "luplaylu", "vidhide", "vidhidepro", "filemoon",
+                "dood", "voe", "streamtape", "mixdrop", "hydrax", "abyss"
+            ).any { lower.contains(it) }
+            !isDirectStreamOrCdn && (isPlayerRoute || isKnownEmbedHost)
+        }.distinct().take(5)
         for (pageUrl in nestedPlayerPages) {
             try {
                 val pageRes = app.get(pageUrl, headers = defaultHeaders + mapOf("Referer" to data))
