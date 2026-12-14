@@ -294,10 +294,23 @@ class TapmadProvider : MainAPI() {
     override suspend fun search(query: String): List<SearchResponse> {
         val term = query.trim()
         if (term.length < 2) return emptyList()
+        // Normalize punctuation/spacing so user queries still match Tapmad titles
+        // when the title uses different separators or repeated whitespace.
+        fun normalizeSearchText(value: String): String =
+            value.lowercase()
+                .replace(Regex("[^\\p{L}\\p{N}]+"), " ")
+                .trim()
+                .replace(Regex("\\s+"), " ")
+
+        val normalizedTerm = normalizeSearchText(term)
+        val queryWords = normalizedTerm.split(' ').filter { it.length > 1 }
         val found = linkedMapOf<String, SearchResponse>()
         sections.forEach { section ->
             fetchSection(section).forEach { item ->
-                if (item.name.contains(term, ignoreCase = true)) {
+                val title = normalizeSearchText(item.name)
+                val matches = title.contains(normalizedTerm) ||
+                    (queryWords.isNotEmpty() && queryWords.all { title.contains(it) })
+                if (matches) {
                     found[item.url.substringBefore('?').trimEnd('/')] = item
                 }
             }
@@ -385,7 +398,7 @@ class TapmadProvider : MainAPI() {
                     additionalUrls = listOf(mediaRequestPattern),
                     userAgent = null,
                     useOkhttp = false,
-                    timeout = 30_000L
+                    timeout = 12_000L
                 ).resolveUsingWebView(
                     url = data,
                     referer = "$mainUrl/",
