@@ -57,32 +57,47 @@ class TapmadProvider : MainAPI() {
         }
     }
 
-    private fun Element.cardContext(): String {
+    private fun Element.localCardContext(): String {
         val parts = mutableListOf<String>()
         parts += text()
-        listOf("class", "aria-label", "data-plan", "data-access", "data-content-type", "title")
+        listOf("class", "id", "aria-label", "data-plan", "data-access", "data-content-type", "title")
             .forEach { key -> parts += attr(key) }
         var node: Element? = this
-        repeat(7) {
+        repeat(5) {
             val current = node ?: return@repeat
             val marker = (current.className() + " " + current.id()).lowercase()
-            val heading = current.select(":scope > h1,:scope > h2,:scope > h3,:scope > h4,:scope > h5,[role=heading]").text()
-            if (heading.isNotBlank()) parts += heading
-            if (current.tagName() in setOf("article", "li", "section") || marker.contains("card") || marker.contains("item") || marker.contains("slide") || marker.contains("tile") || marker.contains("row") || marker.contains("channel")) {
+            if (current.tagName() in setOf("article", "li") ||
+                marker.contains("card") || marker.contains("item") ||
+                marker.contains("tile") || marker.contains("channel")) {
                 parts += current.text()
-                listOf("aria-label", "data-plan", "data-access", "data-content-type", "title").forEach { key -> parts += current.attr(key) }
+                listOf("aria-label", "data-plan", "data-access", "data-content-type", "title")
+                    .forEach { key -> parts += current.attr(key) }
                 return parts.joinToString(" ").lowercase()
             }
             node = current.parent()
         }
         return parts.joinToString(" ").lowercase()
     }
-    private fun isExplicitlyFree(context: String): Boolean {
+
+    private fun Element.isExplicitlyFreeCard(): Boolean {
         val paid = Regex("\\b(premium|subscribe|subscription|paid|locked|vip|rent|buy now|subscribe to unlock)\\b", RegexOption.IGNORE_CASE)
-        if (paid.containsMatchIn(context)) return false
-        // A card qualifies only with a free badge or a nearby free-section heading.
-        return Regex("\\b(free|watch free|free to watch|free content|free episode|free live|live free|upcoming sports free)\\b", RegexOption.IGNORE_CASE)
-            .containsMatchIn(context)
+        val local = localCardContext()
+        if (paid.containsMatchIn(local)) return false
+
+        val free = Regex("\\b(free|watch free|free to watch|free content|free episode|free live|live free|upcoming sports free)\\b", RegexOption.IGNORE_CASE)
+        // Tapmad may put the FREE label on a section heading rather than inside
+        // each card. Walk only nearby ancestors and inspect their headings/labels.
+        var node: Element? = this
+        repeat(6) {
+            val current = node ?: return@repeat
+            val heading = current.select(":scope > h1,:scope > h2,:scope > h3,:scope > h4,:scope > h5,[role=heading]").text()
+            val labels = listOf("class", "id", "aria-label", "title", "data-plan", "data-access")
+                .joinToString(" ") { key -> current.attr(key) }
+            if (free.containsMatchIn(heading + " " + labels)) return true
+            node = current.parent()
+        }
+        // Keep explicit per-card free badges supported as well.
+        return free.containsMatchIn(local)
     }
 
     private fun extractFreeCards(doc: org.jsoup.nodes.Document, pageUrl: String, type: TvType): List<SearchResponse> {
@@ -92,7 +107,6 @@ class TapmadProvider : MainAPI() {
             if (href == pageUrl || href.substringBefore('?').trimEnd('/') in sections.map { it.url.trimEnd('/') }) return@forEach
 
             val image = anchor.selectFirst("img")
-            if (image == null) return@forEach
             val title = sequenceOf(
                 anchor.attr("title"),
                 image.attr("alt"),
@@ -100,8 +114,7 @@ class TapmadProvider : MainAPI() {
                 anchor.text()
             ).map { it.trim() }.firstOrNull { it.length >= 2 } ?: return@forEach
 
-            val context = anchor.cardContext()
-            if (!isExplicitlyFree(context)) return@forEach
+            if (!anchor.isExplicitlyFreeCard()) return@forEach
             val key = href.substringBefore('?').trimEnd('/')
             if (results.containsKey(key)) return@forEach
 
@@ -110,11 +123,10 @@ class TapmadProvider : MainAPI() {
                 TvType.TvSeries -> newTvSeriesSearchResponse(title, href, TvType.TvSeries)
                 else -> newMovieSearchResponse(title, href, TvType.Movie)
             }.apply {
-                posterUrl = sequenceOf(
-                    image.attr("data-src"),
-                    image.attr("data-lazy-src"),
-                    image.attr("src")
-                ).mapNotNull { absoluteUrl(it, pageUrl) }.firstOrNull()
+                posterUrl = image?.let {
+                    sequenceOf(it.attr("data-src"), it.attr("data-lazy-src"), it.attr("src"))
+                        .mapNotNull { raw -> absoluteUrl(raw, pageUrl) }.firstOrNull()
+                }
             }
         }
         return results.values.toList()
