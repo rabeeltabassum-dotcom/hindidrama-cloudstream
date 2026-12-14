@@ -360,70 +360,146 @@ class TapmadProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        // First try media sources and embeds explicitly exposed by the public page.
-        // DRM/license-protected DASH streams are deliberately not extracted or bypassed.
-        val page = fetchPage(data)
-        val candidates = linkedSetOf<String>()
-        page?.select("video[src], source[src], iframe[src]")?.forEach { element ->
-            absoluteUrl(element.attr("src"), data)?.let { candidates.add(it) }
-        }
-        val html = page?.html().orEmpty()
-        val normalizedHtml = html.replace("\\/", "/").replace("\\u0026", "&").replace("&amp;", "&")
-        Regex("""https?://[^"'\s<>]+?\.m3u8(?:\?[^"'\s<>]*)?""", RegexOption.IGNORE_CASE)
-            .findAll(normalizedHtml)
-            .map { it.value.trimEnd(',', ';', ')', ']') }
-            .forEach { candidates.add(it) }
-
         val streamHeaders = headers + mapOf("Referer" to data, "Origin" to mainUrl)
+        val candidates = linkedSetOf<String>()
+
+        fun resolveMediaUrl(raw: String, base: String): String? {
+            if (raw.isBlank() || raw.startsWith("javascript:", true) ||
+                raw.startsWith("data:", true) || raw.startsWith("#")) return null
+            return try {
+                URI(base).resolve(raw).toString().substringBefore('#')
+                    .takeIf { it.startsWith("https://") || it.startsWith("http://") }
+            } catch (_: Exception) { null }
+        }
+
+        // If CloudStream passed a media URL directly, do not fetch it as an HTML page.
+        if (Regex("""(?i)\.(?:mp4|m3u8|mpd)(?:$|[?#])""").containsMatchIn(data)) {
+            candidates.add(data)
+        } else {
+            val page = fetchPage(data)
+            page?.select("video[src], source[src], iframe[src]")?.forEach { element ->
+                resolveMediaUrl(element.attr("src"), data)?.let { candidates.add(it) }
+            }
+            val html = page?.html().orEmpty()
+                .replace("\\/", "/")
+                .replace("\\u0026", "&")
+                .replace("&amp;", "&")
+            Regex(
+                """https?://[^"'\s<>]+?\.(?:mp4|m3u8|mpd)(?:\?[^"'\s<>]*)?""",
+                RegexOption.IGNORE_CASE
+            ).findAll(html).forEach { match ->
+                candidates.add(match.value.trimEnd(',', ';', ')', ']'))
+            }
+        }
+
         var found = false
         candidates.forEach { candidate ->
-            if (candidate.contains(".m3u8", true)) {
-                // Resolve public HLS master playlists and omit variants that return 404.
-                val master = try { app.get(candidate, headers = streamHeaders) } catch (_: Exception) { null }
-                val body = master?.takeIf { it.isSuccessful }?.text().orEmpty()
-                val variants = linkedMapOf<String, Int?>()
-                if (body.contains("#EXT-X-STREAM-INF", true)) {
-                    val lines = body.lines()
-                    for (i in lines.indices) {
-                        if (!lines[i].startsWith("#EXT-X-STREAM-INF", true)) continue
-                        val info = lines[i]
-                        val uriLine = lines.drop(i + 1).firstOrNull { it.isNotBlank() && !it.trimStart().startsWith("#") } ?: continue
-                        val height = Regex("""RESOLUTION=\d+x(\d+)""").find(info)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                        try { variants[URI(candidate).resolve(uriLine.trim()).toString()] = height } catch (_: Exception) { }
-                    }
-                }
-                if (variants.isEmpty()) {
-                    callback(newExtractorLink("Tapmad", "Tapmad", candidate, ExtractorLinkType.M3U8) {
+            val lower = candidate.substringBefore('?').lowercase()
+            when {
+                lower.endsWith(".mp4") -> {
+                    callback(newExtractorLink("Tapmad", "Tapmad", candidate, ExtractorLinkType.VIDEO) {
                         this.referer = data
                         this.quality = Qualities.Unknown.value
                         this.headers = streamHeaders
                     })
                     found = true
-                } else {
-                    variants.forEach { (variant, height) ->
-                        val probe = try { app.get(variant, headers = streamHeaders) } catch (_: Exception) { null }
-                        if (probe?.isSuccessful == true && probe.text().contains("#EXTM3U")) {
-                            callback(newExtractorLink("Tapmad", "Tapmad", variant, ExtractorLinkType.M3U8) {
+                }
+
+                lower.endsWith(".mpd") -> {
+                    // Pass only clear DASH manifests; do not forward DRM/license-protected MPDs.
+                    val manifest = try { app.get(candidate, headers = streamHeaders) } catch (_: Exception) { null }
+                    val body = manifest?.takeIf { it.isSuccessful }?.text.orEmpty()
+                    if (body.contains("<MPD", true) && !body.contains("ContentProtection", true)) {
+                        callback(newExtractorLink("Tapmad", "Tapmad", candidate, ExtractorLinkType.DASH) {
+                            this.referer = data
+                            this.quality = Qualities.Unknown.value
+                            this.headers = streamHeaders
+                        })
+                        found = true
+                    }
+                }
+
+                lower.endsWith(".m3u8") -> {
+                    val master = try { app.get(candidate, headers = streamHeaders) } catch (_: Exception) { null }
+                    val body = master?.takeIf { it.isSuccessful }?.text.orEmpty()
+                    if (body.contains("#EXTM3U")) {
+                        val variants = linkedSetOf<String>()
+                        if (body.contains("#EXT-X-STREAM-INF", true)) {
+                            val lines = body.lines()
+                            for (i in lines.indices) {
+                                if (!lines[i].startsWith("#EXT-X-STREAM-INF", true)) continue
+                                val uriLine = lines.drop(i + 1)
+                                    .firstOrNull { it.isNotBlank() && !it.trimStart().startsWith("#") }
+                                    ?: continue
+                                try {
+                                    variants.add(URI(candidate).resolve(uriLine.trim()).toString())
+                                } catch (_: Exception) { }
+                            }
+                        }
+                        if (variants.isEmpty()) {
+                            callback(newExtractorLink("Tapmad", "Tapmad", candidate, ExtractorLinkType.M3U8) {
+                                this.referer = data
+                                this.quality = Qualities.Unknown.value
+                                this.headers = streamHeaders
+                            })
+                            found = true
+                        } else {
+                            variants.forEach { variant ->
+                                val probe = try { app.get(variant, headers = streamHeaders) } catch (_: Exception) { null }
+                                if (probe?.isSuccessful == true && probe.text.contains("#EXTM3U")) {
+                                    callback(newExtractorLink("Tapmad", "Tapmad", variant, ExtractorLinkType.M3U8) {
+                                        this.referer = data
+                                        this.quality = Qualities.Unknown.value
+                                        this.headers = streamHeaders
+                                    })
+                                    found = true
+                                }
+                            }
+                        }
+                    }
+                }
+
+                else -> {
+                    // Small byte-range probe for extensionless media URLs.
+                    val rangeHeaders = streamHeaders + mapOf("Range" to "bytes=0-2047")
+                    val probe = try { app.get(candidate, headers = rangeHeaders) } catch (_: Exception) { null }
+                    val sample = probe?.takeIf { it.isSuccessful }?.text?.take(4096).orEmpty()
+                    when {
+                        sample.contains("#EXTM3U") -> {
+                            callback(newExtractorLink("Tapmad", "Tapmad", candidate, ExtractorLinkType.M3U8) {
                                 this.referer = data
                                 this.quality = Qualities.Unknown.value
                                 this.headers = streamHeaders
                             })
                             found = true
                         }
+                        sample.contains("<MPD", true) && !sample.contains("ContentProtection", true) -> {
+                            callback(newExtractorLink("Tapmad", "Tapmad", candidate, ExtractorLinkType.DASH) {
+                                this.referer = data
+                                this.quality = Qualities.Unknown.value
+                                this.headers = streamHeaders
+                            })
+                            found = true
+                        }
+                        sample.contains("ftyp") -> {
+                            callback(newExtractorLink("Tapmad", "Tapmad", candidate, ExtractorLinkType.VIDEO) {
+                                this.referer = data
+                                this.quality = Qualities.Unknown.value
+                                this.headers = streamHeaders
+                            })
+                            found = true
+                        }
+                        else -> {
+                            if (loadExtractor(candidate, data, subtitleCallback, callback)) found = true
+                        }
                     }
                 }
-            } else if (loadExtractor(candidate, data, subtitleCallback, callback)) {
-                found = true
             }
         }
         if (found) return true
 
         // Give CloudStream's registered extractors a chance to handle the official page.
-        val extracted = loadExtractor(data, mainUrl, subtitleCallback, callback)
-        if (extracted) return true
-
-        // No public media URL was exposed and the plugin API has no supported
-        // browser-launch hook. Do not report a fake playable source.
-        return false
+        return loadExtractor(data, mainUrl, subtitleCallback, callback)
     }
+}
 }
