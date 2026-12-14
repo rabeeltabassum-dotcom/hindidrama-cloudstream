@@ -1,6 +1,7 @@
 package com.example.tapmad
 
 import com.lagradost.cloudstream3.*
+import com.lagradost.cloudstream3.network.WebViewResolver
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
@@ -20,6 +21,7 @@ class TapmadProvider : MainAPI() {
     override var name = "Tapmad"
     override var lang = "ur"
     override val hasMainPage = true
+    override val usesWebView = true
     override val supportedTypes = setOf(TvType.Movie, TvType.TvSeries, TvType.Live)
 
     private data class Section(val title: String, val url: String, val type: TvType)
@@ -368,6 +370,43 @@ class TapmadProvider : MainAPI() {
         val streamHeaders = headers + mapOf("Referer" to data, "Origin" to mainUrl)
         val mediaCandidates = linkedSetOf<String>()
         val serverCandidates = linkedSetOf<String>()
+
+        // Step 1: let Tapmad's public watch page initialize in CloudStream's
+        // off-screen WebView, then observe public media requests made by its player.
+        // We keep only media URLs; browser Cookie/Authorization headers are never
+        // copied into the returned ExtractorLink.
+        if (!isCasting && data.startsWith("https://www.tapmad.com/watch/")) {
+            try {
+                val mediaRequestPattern = Regex(
+                    """(?i).*\.(?:m3u8|mpd|mp4)(?:[?#].*)?$"""
+                )
+                val browserResult = WebViewResolver(
+                    interceptUrl = Regex("""(?!)"""),
+                    additionalUrls = listOf(mediaRequestPattern),
+                    userAgent = null,
+                    useOkhttp = false,
+                    timeout = 30_000L
+                ).resolveUsingWebView(
+                    url = data,
+                    referer = "$mainUrl/",
+                    headers = streamHeaders
+                ) { request ->
+                    val requestedUrl = request.url.toString()
+                    if (mediaRequestPattern.matches(requestedUrl)) {
+                        mediaCandidates.add(requestedUrl)
+                    }
+                    false
+                }
+                browserResult.second.forEach { request ->
+                    val requestedUrl = request.url.toString()
+                    if (mediaRequestPattern.matches(requestedUrl)) {
+                        mediaCandidates.add(requestedUrl)
+                    }
+                }
+            } catch (_: Exception) {
+                // Keep the static resolver below as a fallback if WebView is unavailable.
+            }
+        }
 
         fun resolveHttp(raw: String, base: String): String? {
             val value = raw.trim().replace("\\/", "/").replace("&amp;", "&")
