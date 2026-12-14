@@ -322,8 +322,11 @@ class TapmadProvider : MainAPI() {
             val path = URI(href).path.orEmpty().lowercase()
             val episodeMatch = Regex("(?i)(?:episode|ep)[\\s._-]*(\\d+)").find(label)
                 ?: Regex("(?i)(?:episode|ep)[\\s._-]*(\\d+)").find(path)
-            if (episodeMatch != null || path.contains("/episode/")) {
-                val number = episodeMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
+            val seasonEpisode = Regex("(?i)s\\d{1,2}e\\d{1,3}").containsMatchIn(label + " " + path)
+            val episodeCard = anchor.parents().take(4).any {
+                (it.className() + " " + it.id()).contains("episode", true)
+            }
+            if (episodeMatch != null || seasonEpisode || episodeCard || path.contains("/episode/")) {
                 episodeRows[href] = newEpisode(href).apply { name = label }
             }
         }
@@ -383,7 +386,17 @@ class TapmadProvider : MainAPI() {
         if (isDirectMedia(data)) {
             mediaCandidates.add(data)
         } else {
-            val page = fetchPage(data)
+            // Step 2: a tiny byte-range sniff on the supplied URL before treating it as a page.
+            val rangeProbe = try {
+                app.get(data, headers = streamHeaders + mapOf("Range" to "bytes=0-2047"))
+            } catch (_: Exception) { null }
+            val rangeSample = rangeProbe?.takeIf { it.isSuccessful }?.text?.take(4096).orEmpty()
+            when {
+                rangeSample.contains("#EXTM3U") -> mediaCandidates.add(data)
+                rangeSample.contains("<MPD", true) && !rangeSample.contains("ContentProtection", true) -> mediaCandidates.add(data)
+                rangeSample.contains("ftyp") -> mediaCandidates.add(data)
+            }
+            val page = if (mediaCandidates.isEmpty()) fetchPage(data) else null
             page?.select("video[src], source[src], iframe[src], iframe[data-src]")?.forEach { element ->
                 val raw = element.attr("src").ifBlank { element.attr("data-src") }
                 resolveHttp(raw, data)?.let { url ->
