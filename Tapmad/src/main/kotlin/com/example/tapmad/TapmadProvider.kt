@@ -503,4 +503,3 @@ class TapmadProvider : MainAPI() {
         return loadExtractor(data, mainUrl, subtitleCallback, callback)
     }
 }
-}
