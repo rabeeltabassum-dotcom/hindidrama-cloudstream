@@ -405,7 +405,7 @@ class TapmadProvider : MainAPI() {
                         if (probe?.isSuccessful == true && probe.text().contains("#EXTM3U")) {
                             callback(newExtractorLink("Tapmad", "Tapmad", variant, ExtractorLinkType.M3U8) {
                                 this.referer = data
-                                this.quality = height?.let { Qualities.getByHeight(it).value } ?: Qualities.Unknown.value
+                                this.quality = Qualities.Unknown.value
                                 this.headers = streamHeaders
                             })
                             found = true
