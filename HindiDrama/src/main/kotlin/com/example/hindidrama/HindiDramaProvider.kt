@@ -329,7 +329,7 @@ class HindiDramaProvider : MainAPI() {
             }
         }.replace("\\/", "/")
 
-        Regex("""https?://[^\s"'<>\\)]+(?:luplaylu|lulu|abyss|byse|vidara|vidhd|tnmr\.org)[^\s"'<>\\)]*""", RegexOption.IGNORE_CASE)
+        Regex("""https?://[^\s"'<>\\)]+(?:luplaylu|lulu|abyss|byse|vidara|vidhd|tnmr\.org|sssrr\.org)[^\s"'<>\\)]*""", RegexOption.IGNORE_CASE)
             .findAll(combined)
             .forEach { match ->
                 resolveUrl(match.value, base)?.let { urls.add(it) }
