@@ -428,8 +428,16 @@ class HindiDramaProvider : MainAPI() {
         var serverIndex = 1
 
         for (embedUrl in allEmbeds.distinct()) {
-            if (embedUrl.contains(".m3u8", ignoreCase = true) || embedUrl.contains("/hls", ignoreCase = true) || embedUrl.contains("tnmr.org", ignoreCase = true)) {
-                val useLuluHeaders = embedUrl.contains("tnmr.org", ignoreCase = true) || embedUrl.contains("luplaylu", ignoreCase = true)
+            // Lulu CDN playlists require the LuPlayLu player-page session; direct
+            // playback returns 403. master.txt is not a playable HLS playlist.
+            val pathOnly = embedUrl.substringBefore('?').lowercase()
+            val isLuluCdnPlaylist = embedUrl.contains("tnmr.org", ignoreCase = true) &&
+                (pathOnly.endsWith(".m3u8") || pathOnly.contains("/hls"))
+            val isTextMaster = pathOnly.endsWith("/master.txt") || pathOnly.endsWith(".txt")
+            if (isLuluCdnPlaylist || isTextMaster) continue
+
+            if (embedUrl.contains(".m3u8", ignoreCase = true) || embedUrl.contains("/hls", ignoreCase = true)) {
+                val useLuluHeaders = embedUrl.contains("luplaylu", ignoreCase = true) || embedUrl.contains("lulu", ignoreCase = true)
                 val refHeader = if (useLuluHeaders) "https://luplaylu.com/" else data
                 val origHeader = if (useLuluHeaders) "https://luplaylu.com" else mainUrl
                 val label = if (useLuluHeaders) "$name LuPlayLu Server $serverIndex" else "$name Server $serverIndex HLS"
@@ -481,7 +489,11 @@ class HindiDramaProvider : MainAPI() {
                     )
                 }
 
+                // Keep the player page as the source of truth: Lulu's signed CDN
+                // URL is rejected (403) when replayed outside its own player session.
                 val streamUrls = extractM3u8AndHlsUrls(decodedPlayer, embedUrl)
+                    .filterNot { it.contains("tnmr.org", ignoreCase = true) ||
+                        it.substringBefore('?').endsWith(".txt", ignoreCase = true) }
                 for (streamUrl in streamUrls) {
                     val label = "$name LuPlayLu Server $serverIndex"
                     callback(
