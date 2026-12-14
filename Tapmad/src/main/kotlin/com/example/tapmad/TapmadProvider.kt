@@ -502,7 +502,7 @@ class TapmadProvider : MainAPI() {
             }
             scriptBodies.forEach { scriptBody ->
                 val normalized = scriptBody.replace("\\\\/", "/")
-                    .replace("\\\\u0026", "&").replace("&amp;", "&")
+                    .replace("\\u0026", "&").replace("&amp;", "&")
                 playerConfigPattern.findAll(normalized).forEach { match ->
                     val candidate = resolveHttp(match.groupValues[1], data) ?: return@forEach
                     if (isDirectMedia(candidate)) mediaCandidates.add(candidate)
