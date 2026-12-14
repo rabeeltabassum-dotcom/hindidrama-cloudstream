@@ -1,10 +1,10 @@
 [
     {
         "iconUrl": "https://hindidrama.net/favicon.ico",
-        "fileHash": "sha256-00df3eef7d2aa9f67892e6e4c01456de81e0fe0d67f3c910ddbe701085d60ed2",
+        "fileHash": "sha256-45d4c597cab0f66c9d5d0b05234881c4f709a66eff65dc9a0f7b0057d5931cad",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/rabeeltabassum-dotcom/hindidrama-cloudstream",
-        "fileSize": 27950,
+        "fileSize": 29743,
         "status": 1,
         "language": "hi",
         "authors": [
@@ -14,7 +14,7 @@
             "AsianDrama",
             "TvSeries"
         ],
-        "version": 6,
+        "version": 7,
         "internalName": "HindiDrama",
         "description": "HindiDrama K-Drama & Asian Drama plugin",
         "url": "https://raw.githubusercontent.com/rabeeltabassum-dotcom/hindidrama-cloudstream/builds/HindiDrama.cs3",
