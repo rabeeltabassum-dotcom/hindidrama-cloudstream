@@ -354,6 +354,7 @@ class TapmadProvider : MainAPI() {
         }
     }
 
+    // Playback path: direct media URL, then bounded Range sniffing for extensionless media.
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
