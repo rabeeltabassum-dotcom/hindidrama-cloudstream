@@ -29,11 +29,11 @@ class NetOutProvider : MainAPI() {
 
     private val sections = listOf(
         Section("Home", "$mainUrl/home", TvType.Movie),
-        Section("Movies", "$mainUrl/Movies", TvType.Movie),
-        Section("TV Shows", "$mainUrl/TV", TvType.TvSeries),
-        Section("Anime", "$mainUrl/Anime", TvType.TvSeries),
+        Section("Movies", "$mainUrl/movies", TvType.Movie),
+        Section("Shows", "$mainUrl/TV", TvType.TvSeries),
+        Section("Anime & Animation", "$mainUrl/Anime", TvType.TvSeries),
         Section("New & Popular", "$mainUrl/latest", TvType.Movie),
-        Section("Browse", "$mainUrl/browse", TvType.Movie)
+        Section("Browse All", "$mainUrl/browse", TvType.Movie)
     )
 
     private val headers = mapOf(
@@ -130,7 +130,7 @@ class NetOutProvider : MainAPI() {
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val selected = sections.firstOrNull { it.url == request.data }
-        if (selected != null) {
+        if (selected != null && selected.title != "Home") {
             val items = fetchSection(selected)
             return newHomePageResponse(
                 listOf(HomePageList(selected.title, items)),
@@ -138,7 +138,10 @@ class NetOutProvider : MainAPI() {
             )
         }
 
-        val rows = sections.mapNotNull { section ->
+        // Home combines the real public catalogue shelves instead of showing
+        // only the hero item returned by /home.
+        val catalogueSections = sections.filter { it.title != "Home" }
+        val rows = catalogueSections.mapNotNull { section ->
             val items = fetchSection(section)
             if (items.isEmpty()) null else HomePageList(section.title, items)
         }
