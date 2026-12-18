@@ -153,9 +153,32 @@ class NetOutProvider : MainAPI() {
                     try {
                         var norm = function(v) { return (v || '').replace(/\\s+/g, ' ').trim().toLowerCase(); };
                         var visible = function(el) { return !!(el && el.getClientRects && el.getClientRects().length); };
+                        var textOf = function(el) { return norm(el && (el.innerText || el.textContent)); };
+
+                        // The site first displays a "Who's watching?" profile chooser.
+                        // Pick the first standard profile (Person 1) if no profile is active.
+                        var bodyText = textOf(document.body);
+                        if (bodyText.includes("who's watching")) {
+                            var profile = Array.from(document.querySelectorAll('button,a,[role="button"],[onclick],img'))
+                                .find(function(el) {
+                                    if (!visible(el)) return false;
+                                    var label = textOf(el) + ' ' + norm(el.getAttribute('aria-label')) + ' ' +
+                                        norm(el.getAttribute('alt')) + ' ' + norm(el.getAttribute('title'));
+                                    var src = norm(el.getAttribute('src'));
+                                    return label.includes('person 1') || src.includes('profile1');
+                                });
+                            if (profile) {
+                                var target = profile.closest('button,a,[role="button"],[onclick]') || profile;
+                                target.click();
+                            }
+                        }
+
+                        // The follow-up prompt offers "Continue in Browser".
+                        // The site may render it after profile selection, so try again
+                        // on subsequent resource callbacks as the DOM updates.
                         var controls = Array.from(document.querySelectorAll('button,a,[role="button"],[tabindex]'));
                         var continueButton = controls.find(function(el) {
-                            return visible(el) && norm(el.innerText || el.textContent).includes('continue in browser');
+                            return visible(el) && textOf(el).includes('continue in browser');
                         });
                         if (continueButton) continueButton.click();
                     } catch (e) {}
@@ -171,7 +194,7 @@ class NetOutProvider : MainAPI() {
                         // Ignore snapshots returned before the document exists.
                     }
                 },
-                timeout = 25_000L
+                timeout = 30_000L
             )
             resolver.resolveUsingWebView(
                 url = url,
