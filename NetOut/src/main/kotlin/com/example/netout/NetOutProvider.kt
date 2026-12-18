@@ -11,8 +11,8 @@ import java.net.URLEncoder
 
 class NetOutProvider : MainAPI() {
     override var mainUrl = "https://netout.pages.dev"
-    override var name = "NetOut v10"
-    override val loadLinksTimeoutMs = 90_000L
+    override var name = "NetOut v11"
+    override val loadLinksTimeoutMs = 35_000L
     override var lang = "en"
     override val hasMainPage = true
     override val usesWebView = true
@@ -225,9 +225,25 @@ class NetOutProvider : MainAPI() {
                 if (cont) { cont.click(); clearInterval(timer); return; }
                 const heading = (document.body && document.body.innerText || '').toLowerCase();
                 if (/who.?s watching|choose.*profile|select.*profile/.test(heading)) {
-                  const profile = document.querySelector('a[href*="profile"],[data-profile],.profile-card,.profile');
-                  const tile = (profile && visible(profile)) ? profile : els.find(e => e.tagName === 'IMG' && /profile|person/i.test((e.alt || '') + ' ' + (e.src || '')));
-                  if (tile) { (tile.closest('button,a,[role="button"],.profile-card,.profile') || tile).click(); return; }
+                  const explicit = document.querySelector('a[href*="profile"],[data-profile],.profile-card,.profile');
+                  let tile = explicit && visible(explicit) ? explicit : null;
+                  if (!tile) {
+                    const labels = Array.from(document.querySelectorAll('*')).filter(e =>
+                      visible(e) && e.children.length < 3 && /^person\\s*[123]$/i.test((e.innerText || '').trim())
+                    );
+                    if (labels.length) {
+                      tile = labels[0];
+                      for (let n = 0; n < 3 && tile.parentElement; n++) {
+                        if (tile.matches('button,a,[role="button"]')) break;
+                        tile = tile.parentElement;
+                      }
+                    }
+                  }
+                  if (!tile) {
+                    tile = els.find(e => e.tagName === 'IMG' && /profile|person/i.test((e.alt || '') + ' ' + (e.src || '')));
+                    if (tile) tile = tile.closest('button,a,[role="button"]') || tile.parentElement || tile;
+                  }
+                  if (tile && visible(tile)) { tile.click(); return; }
                 }
                 if (attempts >= 45) clearInterval(timer);
               }, 700);
@@ -242,11 +258,12 @@ class NetOutProvider : MainAPI() {
                     playerHosts,
                     streamRequests,
                     Regex("""(?i)/api/[^?#]+"""),
-                    Regex("""(?i)/urlset/[^?#]+""")
+                    Regex("""(?i)/urlset/[^?#]+"""),
+                    Regex("""(?i)https?://[^/]+\\.cfd/[^?#]+""")
                 ),
                 useOkhttp = false,
                 script = interactionScript,
-                timeout = 60_000L
+                timeout = 32_000L
             )
             observer.resolveUsingWebView(
                 data,
@@ -256,7 +273,7 @@ class NetOutProvider : MainAPI() {
                     val requestUrl = request.url.toString()
                     if (playerHosts.containsMatchIn(requestUrl) ||
                         streamRequests.containsMatchIn(requestUrl) ||
-                        Regex("""(?i)/api/[^?#]+|/urlset/[^?#]+""").containsMatchIn(requestUrl)
+                        Regex("""(?i)/api/[^?#]+|/urlset/[^?#]+|https?://[^/]+\\.cfd/[^?#]+""").containsMatchIn(requestUrl)
                     ) {
                         observed.putIfAbsent(requestUrl, request)
                     }
