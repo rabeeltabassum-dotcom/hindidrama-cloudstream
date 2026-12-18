@@ -249,7 +249,7 @@ class NetOutProvider : MainAPI() {
             val type = if (data.substringBefore('?').endsWith(".m3u8", true))
                 ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
             callback(newExtractorLink("NetOut", "NetOut", data, type) {
-                this.referer = refererHeaders["Referer"]
+                this.referer = data
                 this.quality = Qualities.Unknown.value
                 this.headers = refererHeaders
             })
