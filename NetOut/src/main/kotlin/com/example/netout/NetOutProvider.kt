@@ -141,8 +141,8 @@ class NetOutProvider : MainAPI() {
         val renderedHtml = AtomicReference<String?>(null)
         return try {
             val resolver = WebViewResolver(
-                interceptUrl = Regex("""https?://netout\.pages\.dev/.*"""),
-                additionalUrls = listOf(Regex("""https?://.*""")),
+                interceptUrl = Regex("""https?://image\.tmdb\.org/t/p/.*"""),
+                additionalUrls = listOf(Regex("""https?://netout\.pages\.dev/.*"""), Regex("""https?://.*""")),
                 userAgent = null,
                 useOkhttp = false,
                 // NetOut exposes a browser continuation action in its public page shell.
