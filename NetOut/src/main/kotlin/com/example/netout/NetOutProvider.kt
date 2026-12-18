@@ -145,7 +145,22 @@ class NetOutProvider : MainAPI() {
                 additionalUrls = listOf(Regex("""https?://.*""")),
                 userAgent = null,
                 useOkhttp = false,
-                script = "document.documentElement ? document.documentElement.outerHTML : ''",
+                // NetOut exposes a browser continuation action in its public page shell.
+                // Activate that action when present, then snapshot the resulting DOM.
+                // The script is re-run as WebView resources load, so later snapshots
+                // can include shelves populated after the initial document response.
+                script = """(function() {
+                    try {
+                        var norm = function(v) { return (v || '').replace(/\\s+/g, ' ').trim().toLowerCase(); };
+                        var visible = function(el) { return !!(el && el.getClientRects && el.getClientRects().length); };
+                        var controls = Array.from(document.querySelectorAll('button,a,[role="button"],[tabindex]'));
+                        var continueButton = controls.find(function(el) {
+                            return visible(el) && norm(el.innerText || el.textContent).includes('continue in browser');
+                        });
+                        if (continueButton) continueButton.click();
+                    } catch (e) {}
+                    return document.documentElement ? document.documentElement.outerHTML : '';
+                })()""",
                 scriptCallback = { raw ->
                     try {
                         val decoded = JSONTokener(raw).nextValue() as? String
@@ -156,7 +171,7 @@ class NetOutProvider : MainAPI() {
                         // Ignore snapshots returned before the document exists.
                     }
                 },
-                timeout = 18_000L
+                timeout = 25_000L
             )
             resolver.resolveUsingWebView(
                 url = url,
