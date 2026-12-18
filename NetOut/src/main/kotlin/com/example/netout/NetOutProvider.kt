@@ -8,17 +8,16 @@ import java.net.URLEncoder
 
 class NetOutProvider : MainAPI() {
     override var mainUrl = "https://netout.pages.dev"
-    override var name = "NetOut v4"
+    override var name = "NetOut v5"
     override var lang = "en"
     override val hasMainPage = true
     override val usesWebView = true
     override val supportedTypes = setOf(TvType.Movie, TvType.TvSeries)
 
     private val tmdbBase = "https://api.themoviedb.org/3"
-    // TMDB v3 application key supplied by the plugin owner.
+    // TMDB is used only for catalogue metadata and artwork.
     private val tmdbKey = "04d2db29b09b65ecaf995757cd0b8f49"
     private val imageBase = "https://image.tmdb.org/t/p/w500"
-    private val embedBase = "https://embed.vidrift.net/embed"
 
     private fun apiUrl(path: String): String {
         val separator = if (path.contains("?")) "&" else "?"
@@ -117,8 +116,9 @@ class NetOutProvider : MainAPI() {
         val backdrop = poster(details.optString("backdrop_path").takeIf { it != "null" })
 
         if (route.type == "movie") {
-            val playerUrl = embedBase + "/movie/" + route.id
-            return newMovieLoadResponse(name, url, TvType.Movie, playerUrl) {
+            // Use NetOut's own watch route. Do not fabricate a VidRift URL from a TMDB ID.
+            val watchUrl = mainUrl + "/watch/movie/" + route.id
+            return newMovieLoadResponse(name, url, TvType.Movie, watchUrl) {
                 this.posterUrl = posterUrl
                 this.backgroundPosterUrl = backdrop
                 this.plot = overview
@@ -140,8 +140,9 @@ class NetOutProvider : MainAPI() {
                     if (episodeNumber <= 0) continue
                     val episodeName = ep.optString("name").ifBlank { "Episode " + episodeNumber }
                     val still = poster(ep.optString("still_path").takeIf { it != "null" })
-                    val playerUrl = embedBase + "/tv/" + route.id + "/" + seasonNumber + "/" + episodeNumber
-                    episodes.add(newEpisode(playerUrl) {
+                    // Match the site's watch URL pattern for a specific episode.
+                    val watchUrl = mainUrl + "/watch/tv/" + route.id + "/" + seasonNumber + "/" + episodeNumber
+                    episodes.add(newEpisode(watchUrl) {
                         this.name = "S" + seasonNumber + " E" + episodeNumber + " - " + episodeName
                         this.season = seasonNumber
                         this.episode = episodeNumber
@@ -150,10 +151,6 @@ class NetOutProvider : MainAPI() {
                     })
                 }
             }
-        }
-        if (episodes.isEmpty()) {
-            val playerUrl = embedBase + "/tv/" + route.id + "/1/1"
-            episodes.add(newEpisode(playerUrl) { this.name = "Episode 1"; this.season = 1; this.episode = 1 })
         }
         return newTvSeriesLoadResponse(name, url, TvType.TvSeries, episodes) {
             this.posterUrl = posterUrl
@@ -168,7 +165,7 @@ class NetOutProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        // VidRift specifies iframe embedding; its embed URL is not a direct media file.
+        // Resolve the actual NetOut watch page so its current iframe/player chain is followed dynamically.
         return try {
             loadExtractor(data, mainUrl, subtitleCallback, callback)
         } catch (_: Exception) {
