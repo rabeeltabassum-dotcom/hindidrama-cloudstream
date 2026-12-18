@@ -22,10 +22,10 @@
     },
     {
         "iconUrl": "https://netout.pages.dev/favicon.ico",
-        "fileHash": "sha256-db4a37be7dcd01d2ad9db030aa6dfcdf4c5cb255e36cca33e31480f375f2b316",
+        "fileHash": "sha256-08cdb0ec7fb040620866072843663c4d764314076cebb85c1a2343b57e3efe6a",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/rabeeltabassum-dotcom/hindidrama-cloudstream",
-        "fileSize": 27205,
+        "fileSize": 27503,
         "status": 1,
         "language": "en",
         "authors": [
