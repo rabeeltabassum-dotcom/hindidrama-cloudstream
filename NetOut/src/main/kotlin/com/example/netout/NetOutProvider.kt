@@ -169,32 +169,6 @@ class NetOutProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        // NetOut v8: discover the dynamic VidOut iframe before resolving its stream.\n        // NetOut inserts the VidOut player iframe with JavaScript. First let
-        // WebView discover that iframe URL; the static HTML often has no src.
-        val playerHosts = Regex("""(?i)(vidout\.pages\.dev|embed\.vidrift\.net)""")
-        val manifestPattern = Regex("""(?i)(m3u8|master\.txt|playlist|manifest)""")
-
-        suspend fun emitM3u8(url: String, referer: String): Boolean {
-            return try {
-                val headers = mapOf(
-                    "Origin" to "https://vidout.pages.dev",
-                    "Referer" to referer,
-                    "User-Agent" to USER_AGENT,
-                    "Accept" to "*/*"
-                )
-                val links = M3u8Helper.generateM3u8(
-                    name,
-                    url,
-                    referer,
-                    headers = headers
-                )
-                links.forEach(callback)
-                links.isNotEmpty()
-            } catch (_: Exception) {
-                false
-            }
-        }
-
         // Stage 1: static iframe extraction, when the page exposes it.
         val staticCandidates = linkedSetOf<String>()
         try {
