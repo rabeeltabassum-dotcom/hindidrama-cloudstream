@@ -11,7 +11,7 @@ import java.net.URLEncoder
 
 class NetOutProvider : MainAPI() {
     override var mainUrl = "https://netout.pages.dev"
-    override var name = "NetOut v8"
+    override var name = "NetOut v9"
     override val loadLinksTimeoutMs = 90_000L
     override var lang = "en"
     override val hasMainPage = true
@@ -227,61 +227,90 @@ class NetOutProvider : MainAPI() {
             }
         }
 
-        // Stage 2: execute NetOut in Android WebView and capture the dynamically
-        // inserted VidOut/Vidrift iframe request. This is deliberately separate
-        // from manifest interception: the iframe URL is not itself a media URL.
-        var playerUrl: String? = null
+        // Stage 2: observe the real browser request graph. Using app.get(..., interceptor)
+        // only returns the first intercepted request; resolveUsingWebView exposes all matching
+        // iframe/API/manifest requests while the page continues running.
+        val playerHosts = Regex("""(?i)(vidout\.pages\.dev|embed\.vidrift\.net)""")
+        val streamRequests = Regex("""(?i)(\.m3u8(?:$|[?#])|\.mpd(?:$|[?#])|master\.txt|playlist|manifest)""")
+        val observed = linkedMapOf<String, okhttp3.Request>()
+
+        // The website may show a profile chooser / browser-continuation overlay before
+        // constructing its player. Click only explicit continuation controls and a
+        // visible profile tile when the chooser is present.
+        val interactionScript = """
+            (function() {
+              const visible = e => !!(e && (e.offsetWidth || e.offsetHeight || e.getClientRects().length));
+              const els = Array.from(document.querySelectorAll('button,[role="button"],a,[tabindex]')).filter(visible);
+              const norm = e => (e.innerText || e.getAttribute('aria-label') || '').trim().toLowerCase();
+              const cont = els.find(e => /continue in (web )?browser|continue in browser|web browser/.test(norm(e)));
+              if (cont) { cont.click(); return 'clicked-browser-continue'; }
+              const heading = (document.body && document.body.innerText || '').toLowerCase();
+              if (/who.?s watching|choose.*profile|select.*profile/.test(heading)) {
+                const tile = els.find(e => /profile|avatar/.test((e.className || '').toString().toLowerCase()) || e.querySelector('img'));
+                if (tile) { tile.click(); return 'clicked-first-visible-profile'; }
+              }
+              return 'waiting-for-player';
+            })();
+        """.trimIndent()
+
         try {
-            val iframeResolver = WebViewResolver(
-                interceptUrl = playerHosts,
-                additionalUrls = listOf(playerHosts),
+            val observer = WebViewResolver(
+                interceptUrl = Regex("""(?!)"""),
+                additionalUrls = listOf(
+                    playerHosts,
+                    streamRequests,
+                    Regex("""(?i)/api/[^?#]+"""),
+                    Regex("""(?i)/urlset/[^?#]+""")
+                ),
                 useOkhttp = false,
-                timeout = 30_000L
+                script = interactionScript,
+                timeout = 60_000L
             )
-            val response = app.get(
+            observer.resolveUsingWebView(
                 data,
                 referer = mainUrl,
-                interceptor = iframeResolver
+                method = "GET",
+                requestCallBack = { request ->
+                    val requestUrl = request.url.toString()
+                    if (playerHosts.containsMatchIn(requestUrl) ||
+                        streamRequests.containsMatchIn(requestUrl) ||
+                        Regex("""(?i)/api/[^?#]+|/urlset/[^?#]+""").containsMatchIn(requestUrl)
+                    ) {
+                        observed.putIfAbsent(requestUrl, request)
+                    }
+                    false
+                }
             )
-            playerUrl = response.url.takeIf {
-                it.isNotBlank() && it != data && playerHosts.containsMatchIn(it)
-            }
         } catch (_: Exception) {
-            // Some site versions navigate directly to the player.
+            // Continue with any requests captured before a WebView/network failure.
         }
 
-        val playerPages = linkedSetOf<String>()
-        playerUrl?.let(playerPages::add)
-        playerPages.add(data)
-
-        // Stage 3: give CloudStream extractors the actual player page, not just
-        // the NetOut catalogue/watch wrapper.
+        // Stage 3: pass the exact dynamically requested iframe page to registered extractors.
+        val playerPages = observed.keys.filter { playerHosts.containsMatchIn(it) }
+            .filterNot { streamRequests.containsMatchIn(it) }
+            .distinct()
         for (playerPage in playerPages) {
             try {
                 if (loadExtractor(playerPage, data, subtitleCallback, callback)) return true
             } catch (_: Exception) {
-                // Try manifest interception below.
+                // Try captured manifest requests.
             }
+        }
 
-            // Stage 4: intercept a real manifest from the player WebView.
+        // Stage 4: resolve actual manifests with the browser's captured request headers.
+        for ((manifestUrl, request) in observed) {
+            if (!streamRequests.containsMatchIn(manifestUrl)) continue
+            val referer = request.header("Referer") ?: playerPages.firstOrNull() ?: data
+            val headers = request.headers.toMultimap().mapValues { it.value.joinToString(",") }.toMutableMap()
+            headers["Origin"] = request.header("Origin") ?: "https://vidout.pages.dev"
+            headers["Referer"] = referer
+            headers["User-Agent"] = request.header("User-Agent") ?: USER_AGENT
             try {
-                val manifestResolver = WebViewResolver(
-                    interceptUrl = manifestPattern,
-                    additionalUrls = listOf(manifestPattern),
-                    useOkhttp = false,
-                    timeout = 45_000L
-                )
-                val response = app.get(
-                    playerPage,
-                    referer = data,
-                    interceptor = manifestResolver
-                )
-                val manifestUrl = response.url
-                if (manifestUrl.isNotBlank() && manifestPattern.containsMatchIn(manifestUrl)) {
-                    if (emitM3u8(manifestUrl, playerPage)) return true
-                }
+                val links = M3u8Helper.generateM3u8(name, manifestUrl, referer, headers = headers)
+                links.forEach(callback)
+                if (links.isNotEmpty()) return true
             } catch (_: Exception) {
-                // Continue to the next possible player page.
+                // Try the next captured manifest.
             }
         }
 
