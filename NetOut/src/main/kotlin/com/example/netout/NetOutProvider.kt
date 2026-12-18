@@ -151,14 +151,14 @@ class NetOutProvider : MainAPI() {
                 // can include shelves populated after the initial document response.
                 script = """(function() {
                     try {
-                        var norm = function(v) { return (v || '').replace(/\s+/g, ' ').trim().toLowerCase(); };
+                        var norm = function(v) { return (v || '').replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim().toLowerCase(); };
                         var visible = function(el) { return !!(el && el.getClientRects && el.getClientRects().length); };
                         var textOf = function(el) { return norm(el && (el.innerText || el.textContent)); };
 
                         // The site first displays a "Who's watching?" profile chooser.
                         // Pick the first standard profile (Person 1) if no profile is active.
                         var bodyText = textOf(document.body);
-                        if (bodyText.includes("who's watching")) {
+                        if (/who's watching/.test(bodyText)) {
                             var profile = Array.from(document.querySelectorAll('button,a,[role="button"],[onclick],img'))
                                 .find(function(el) {
                                     if (!visible(el)) return false;
