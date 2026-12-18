@@ -78,19 +78,25 @@ class NetOutProvider : MainAPI() {
             cleanPath.startsWith("/terms") || cleanPath.startsWith("/account") ||
             cleanPath.startsWith("/profile") || cleanPath.startsWith("/my-list")) return null
 
-        val image = selectFirst("img")
-        val heading = selectFirst("h1,h2,h3,h4,h5,[class*=title],[class*=name]")
+        // NetOut renders some catalogue card titles beside, rather than inside,
+        // the clickable image link. Inspect nearby card wrappers as fallbacks.
+        val cardNodes = listOfNotNull(this, parent(), parent()?.parent(), parent()?.parent()?.parent())
+        val image = cardNodes.asSequence().mapNotNull { it.selectFirst("img") }.firstOrNull()
+        val heading = cardNodes.asSequence()
+            .mapNotNull { it.selectFirst("h1,h2,h3,h4,h5,[class*=title],[class*=name]") }
+            .firstOrNull()
         val title = sequenceOf(
             attr("title"),
             attr("aria-label"),
             heading?.text().orEmpty(),
             image?.attr("alt").orEmpty(),
-            text()
+            cardNodes.asSequence().map { it.text() }.firstOrNull { it.length in 2..160 }.orEmpty()
         ).map { it.trim().replace(Regex("\\s+"), " ") }
             .firstOrNull { it.length in 2..160 } ?: return null
 
         if (title.equals("play info", true) || title.equals("my list", true) ||
-            title.equals("see all", true) || title.equals("home", true)) return null
+            title.equals("see all", true) || title.equals("home", true) ||
+            title.equals("movies", true) || title.equals("shows", true)) return null
 
         val type = inferType(href, fallback)
         val item = if (type == TvType.TvSeries) {
