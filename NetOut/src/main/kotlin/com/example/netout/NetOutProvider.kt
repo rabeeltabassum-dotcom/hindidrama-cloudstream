@@ -174,7 +174,7 @@ class NetOutProvider : MainAPI() {
         val playerHosts = Regex("""(?i)(vidout\\.pages\\.dev|embed\\.vidrift\\.net)""")
         val manifestPattern = Regex("""(?i)(m3u8|master\\.txt|playlist|manifest)""")
 
-        fun emitM3u8(url: String, referer: String): Boolean {
+        suspend fun emitM3u8(url: String, referer: String): Boolean {
             return try {
                 val headers = mapOf(
                     "Origin" to "https://vidout.pages.dev",
