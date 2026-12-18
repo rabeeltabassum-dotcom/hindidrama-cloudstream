@@ -9,6 +9,9 @@ import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import org.jsoup.nodes.Element
 import java.net.URI
+import java.util.concurrent.atomic.AtomicReference
+import org.json.JSONTokener
+import org.jsoup.Jsoup
 
 /**
  * NetOut public catalogue integration.
@@ -29,7 +32,7 @@ class NetOutProvider : MainAPI() {
 
     private val sections = listOf(
         Section("Home", "$mainUrl/home", TvType.Movie),
-        Section("Movies", "$mainUrl/movies", TvType.Movie),
+        Section("Movies", "$mainUrl/Movies", TvType.Movie),
         Section("Shows", "$mainUrl/TV", TvType.TvSeries),
         Section("Anime & Animation", "$mainUrl/Anime", TvType.TvSeries),
         Section("New & Popular", "$mainUrl/latest", TvType.Movie),
@@ -129,9 +132,53 @@ class NetOutProvider : MainAPI() {
         null
     }
 
+    /**
+     * NetOut fills catalogue shelves with JavaScript after the initial HTML arrives.
+     * A normal OkHttp response therefore contains the shell but no card links.
+     * Render the public page in CloudStream's WebView and snapshot its live DOM.
+     */
+    private suspend fun fetchRenderedPage(url: String): org.jsoup.nodes.Document? {
+        val renderedHtml = AtomicReference<String?>(null)
+        return try {
+            val resolver = WebViewResolver(
+                interceptUrl = Regex("""(?!)"""),
+                additionalUrls = listOf(Regex("""https?://.*""")),
+                userAgent = null,
+                useOkhttp = false,
+                script = "document.documentElement ? document.documentElement.outerHTML : ''",
+                scriptCallback = { raw ->
+                    try {
+                        val decoded = JSONTokener(raw).nextValue() as? String
+                        if (!decoded.isNullOrBlank() && decoded.contains("<html", true)) {
+                            renderedHtml.set(decoded)
+                        }
+                    } catch (_: Exception) {
+                        // Ignore snapshots returned before the document exists.
+                    }
+                },
+                timeout = 18_000L
+            )
+            resolver.resolveUsingWebView(
+                url = url,
+                referer = "$mainUrl/",
+                headers = headers
+            ) { false }
+
+            renderedHtml.get()?.let { Jsoup.parse(it, url) }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private suspend fun fetchSection(section: Section): List<SearchResponse> {
-        val page = fetchPage(section.url) ?: return emptyList()
-        return extractCatalog(page, section.url, section.type)
+        val staticPage = fetchPage(section.url)
+        val staticItems = staticPage?.let { extractCatalog(it, section.url, section.type) }.orEmpty()
+        if (staticItems.isNotEmpty()) return staticItems
+
+        // Fall back to the actual browser-rendered catalogue instead of returning
+        // an empty category when NetOut's JavaScript has not run in the HTTP response.
+        val renderedPage = fetchRenderedPage(section.url) ?: return emptyList()
+        return extractCatalog(renderedPage, section.url, section.type)
     }
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
