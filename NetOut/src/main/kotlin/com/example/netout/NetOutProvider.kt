@@ -151,7 +151,7 @@ class NetOutProvider : MainAPI() {
                 // can include shelves populated after the initial document response.
                 script = """(function() {
                     try {
-                        var norm = function(v) { return (v || '').replace(/\\s+/g, ' ').trim().toLowerCase(); };
+                        var norm = function(v) { return (v || '').replace(/\s+/g, ' ').trim().toLowerCase(); };
                         var visible = function(el) { return !!(el && el.getClientRects && el.getClientRects().length); };
                         var textOf = function(el) { return norm(el && (el.innerText || el.textContent)); };
 
