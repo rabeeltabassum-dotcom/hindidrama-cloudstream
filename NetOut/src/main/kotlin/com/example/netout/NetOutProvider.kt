@@ -287,4 +287,4 @@ class NetOutProvider : MainAPI() {
 
         return false
     }
-}\n}\n
+}
