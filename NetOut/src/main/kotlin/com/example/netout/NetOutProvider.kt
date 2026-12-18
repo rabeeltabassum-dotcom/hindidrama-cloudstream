@@ -8,7 +8,7 @@ import java.net.URLEncoder
 
 class NetOutProvider : MainAPI() {
     override var mainUrl = "https://netout.pages.dev"
-    override var name = "NetOut v3"
+    override var name = "NetOut v4"
     override var lang = "en"
     override val hasMainPage = true
     override val usesWebView = true
