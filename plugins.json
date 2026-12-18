@@ -21,6 +21,27 @@
         "name": "HindiDrama"
     },
     {
+        "iconUrl": "https://netout.pages.dev/favicon.ico",
+        "fileHash": "sha256-1011067343bacf4590d10b33dedd1e7f7397fd00b595c557352a5e759bbe1660",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/rabeeltabassum-dotcom/hindidrama-cloudstream",
+        "fileSize": 24856,
+        "status": 1,
+        "language": "en",
+        "authors": [
+            "rabeeltabassum-dotcom"
+        ],
+        "tvTypes": [
+            "Movie",
+            "TvSeries"
+        ],
+        "version": 1,
+        "internalName": "NetOut",
+        "description": "NetOut movies, TV shows and anime catalogue",
+        "url": "https://raw.githubusercontent.com/rabeeltabassum-dotcom/hindidrama-cloudstream/builds/NetOut.cs3",
+        "name": "NetOut"
+    },
+    {
         "iconUrl": "https://www.tapmad.com/favicon.ico",
         "fileHash": "sha256-cadc5366f8a6c455b7d55ff8cb87f18f7da0340ce992e309d531255378359ca2",
         "apiVersion": 1,
