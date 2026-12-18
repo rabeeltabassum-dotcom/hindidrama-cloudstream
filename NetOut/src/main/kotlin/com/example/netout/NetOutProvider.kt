@@ -8,7 +8,7 @@ import java.net.URLEncoder
 
 class NetOutProvider : MainAPI() {
     override var mainUrl = "https://netout.pages.dev"
-    override var name = "NetOut v5"
+    override var name = "NetOut v6"
     override var lang = "en"
     override val hasMainPage = true
     override val usesWebView = true
@@ -165,11 +165,49 @@ class NetOutProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        // Resolve the actual NetOut watch page so its current iframe/player chain is followed dynamically.
+        // NetOut wraps its player in an iframe. Resolve iframe URLs first, then
+        // fall back to the watch page in case the site exposes a direct source.
         return try {
-            loadExtractor(data, mainUrl, subtitleCallback, callback)
+            val page = app.get(data, timeout = 25_000)
+            val doc = page.document
+            val candidates = linkedSetOf<String>()
+
+            doc.select("iframe").forEach { frame ->
+                val src = frame.absUrl("src").ifBlank {
+                    frame.attr("data-src").ifBlank { frame.attr("src") }
+                }
+                if (src.startsWith("http://") || src.startsWith("https://")) {
+                    candidates.add(src)
+                }
+            }
+
+            doc.select("[data-src], [data-embed], [data-url]").forEach { element ->
+                listOf("data-src", "data-embed", "data-url").forEach { key ->
+                    val value = element.attr(key).trim()
+                    if (value.startsWith("http://") || value.startsWith("https://")) {
+                        candidates.add(value)
+                    }
+                }
+            }
+
+            var found = false
+            for (candidate in candidates) {
+                try {
+                    if (loadExtractor(candidate, mainUrl, subtitleCallback, callback)) {
+                        found = true
+                    }
+                } catch (_: Exception) {
+                    // Try the next player frame.
+                }
+            }
+
+            if (found) true else loadExtractor(data, mainUrl, subtitleCallback, callback)
         } catch (_: Exception) {
-            false
+            try {
+                loadExtractor(data, mainUrl, subtitleCallback, callback)
+            } catch (_: Exception) {
+                false
+            }
         }
     }
 }
