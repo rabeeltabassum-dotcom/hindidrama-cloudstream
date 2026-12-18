@@ -22,10 +22,10 @@
     },
     {
         "iconUrl": "https://netout.pages.dev/favicon.ico",
-        "fileHash": "sha256-15f86ab0fd957e6ffb89ff676dab965baf2ecc6d1802d4c76dcf03cf3b283689",
+        "fileHash": "sha256-3def1956d06ddbde1bb7ff83444465722ee2848d88a2e936c2e27fd5e308fe09",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/rabeeltabassum-dotcom/hindidrama-cloudstream",
-        "fileSize": 21516,
+        "fileSize": 22368,
         "status": 1,
         "language": "en",
         "authors": [
@@ -35,7 +35,7 @@
             "Movie",
             "TvSeries"
         ],
-        "version": 8,
+        "version": 9,
         "internalName": "NetOut",
         "description": "NetOut movies, TV shows and anime catalogue",
         "url": "https://raw.githubusercontent.com/rabeeltabassum-dotcom/hindidrama-cloudstream/builds/NetOut.cs3",
