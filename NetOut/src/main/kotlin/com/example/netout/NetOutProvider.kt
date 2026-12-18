@@ -129,8 +129,8 @@ class NetOutProvider : MainAPI() {
         val seasons = details.optJSONArray("seasons")
         if (seasons != null) {
             for (s in 0 until seasons.length()) {
-                val season = seasons.optJSONObject(s) ?: continue
-                val seasonNumber = season.optInt("season_number", 0)
+                val seasonObj = seasons.optJSONObject(s) ?: continue
+                val seasonNumber = seasonObj.optInt("season_number", 0)
                 if (seasonNumber <= 0) continue
                 val seasonDetails = json("/tv/" + route.id + "/season/" + seasonNumber) ?: continue
                 val eps = seasonDetails.optJSONArray("episodes") ?: continue
@@ -142,18 +142,18 @@ class NetOutProvider : MainAPI() {
                     val still = poster(ep.optString("still_path").takeIf { it != "null" })
                     val playerUrl = embedBase + "/tv/" + route.id + "/" + seasonNumber + "/" + episodeNumber
                     episodes.add(newEpisode(playerUrl) {
-                        name = "S" + seasonNumber + " E" + episodeNumber + " - " + episodeName
-                        season = seasonNumber
-                        episode = episodeNumber
-                        posterUrl = still
-                        description = ep.optString("overview").takeIf { it.isNotBlank() }
+                        this.name = "S" + seasonNumber + " E" + episodeNumber + " - " + episodeName
+                        this.season = seasonNumber
+                        this.episode = episodeNumber
+                        this.posterUrl = still
+                        this.description = ep.optString("overview").takeIf { it.isNotBlank() }
                     })
                 }
             }
         }
         if (episodes.isEmpty()) {
             val playerUrl = embedBase + "/tv/" + route.id + "/1/1"
-            episodes.add(newEpisode(playerUrl) { name = "Episode 1"; season = 1; episode = 1 })
+            episodes.add(newEpisode(playerUrl) { this.name = "Episode 1"; this.season = 1; this.episode = 1 })
         }
         return newTvSeriesLoadResponse(name, url, TvType.TvSeries, episodes) {
             this.posterUrl = posterUrl
