@@ -22,7 +22,7 @@ import org.jsoup.Jsoup
  */
 class NetOutProvider : MainAPI() {
     override var mainUrl = "https://netout.pages.dev"
-    override var name = "NetOut"
+    override var name = "NetOut v1"
     override var lang = "en"
     override val hasMainPage = true
     override val usesWebView = true
