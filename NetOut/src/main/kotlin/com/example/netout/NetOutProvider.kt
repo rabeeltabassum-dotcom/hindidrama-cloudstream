@@ -229,7 +229,7 @@ class NetOutProvider : MainAPI() {
                   let tile = explicit && visible(explicit) ? explicit : null;
                   if (!tile) {
                     const labels = Array.from(document.querySelectorAll('*')).filter(e =>
-                      visible(e) && e.children.length < 3 && /^person\\s*[123]$/i.test((e.innerText || '').trim())
+                      visible(e) && e.children.length < 3 && /^person\s*[123]$/i.test((e.innerText || '').trim())
                     );
                     if (labels.length) {
                       tile = labels[0];
@@ -259,7 +259,7 @@ class NetOutProvider : MainAPI() {
                     streamRequests,
                     Regex("""(?i)/api/[^?#]+"""),
                     Regex("""(?i)/urlset/[^?#]+"""),
-                    Regex("""(?i)https?://[^/]+\\.cfd/[^?#]+""")
+                    Regex("""(?i)https?://[^/]+\.cfd/[^?#]+""")
                 ),
                 useOkhttp = false,
                 script = interactionScript,
@@ -273,7 +273,7 @@ class NetOutProvider : MainAPI() {
                     val requestUrl = request.url.toString()
                     if (playerHosts.containsMatchIn(requestUrl) ||
                         streamRequests.containsMatchIn(requestUrl) ||
-                        Regex("""(?i)/api/[^?#]+|/urlset/[^?#]+|https?://[^/]+\\.cfd/[^?#]+""").containsMatchIn(requestUrl)
+                        Regex("""(?i)/api/[^?#]+|/urlset/[^?#]+|https?://[^/]+\.cfd/[^?#]+""").containsMatchIn(requestUrl)
                     ) {
                         observed.putIfAbsent(requestUrl, request)
                     }
