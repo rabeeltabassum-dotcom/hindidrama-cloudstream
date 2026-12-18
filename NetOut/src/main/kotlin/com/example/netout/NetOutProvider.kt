@@ -141,7 +141,7 @@ class NetOutProvider : MainAPI() {
         val renderedHtml = AtomicReference<String?>(null)
         return try {
             val resolver = WebViewResolver(
-                interceptUrl = Regex("""(?!)"""),
+                interceptUrl = Regex("""https?://netout\.pages\.dev/.*"""),
                 additionalUrls = listOf(Regex("""https?://.*""")),
                 userAgent = null,
                 useOkhttp = false,
