@@ -11,7 +11,7 @@ import java.net.URLEncoder
 
 class NetOutProvider : MainAPI() {
     override var mainUrl = "https://netout.pages.dev"
-    override var name = "NetOut v9"
+    override var name = "NetOut v10"
     override val loadLinksTimeoutMs = 90_000L
     override var lang = "en"
     override val hasMainPage = true
@@ -213,17 +213,25 @@ class NetOutProvider : MainAPI() {
         // visible profile tile when the chooser is present.
         val interactionScript = """
             (function() {
+              if (window.__netoutAutoContinue) return 'already-running';
+              window.__netoutAutoContinue = true;
               const visible = e => !!(e && (e.offsetWidth || e.offsetHeight || e.getClientRects().length));
-              const els = Array.from(document.querySelectorAll('button,[role="button"],a,[tabindex]')).filter(visible);
               const norm = e => (e.innerText || e.getAttribute('aria-label') || '').trim().toLowerCase();
-              const cont = els.find(e => /continue in (web )?browser|continue in browser|web browser/.test(norm(e)));
-              if (cont) { cont.click(); return 'clicked-browser-continue'; }
-              const heading = (document.body && document.body.innerText || '').toLowerCase();
-              if (/who.?s watching|choose.*profile|select.*profile/.test(heading)) {
-                const tile = els.find(e => /profile|avatar/.test((e.className || '').toString().toLowerCase()) || e.querySelector('img'));
-                if (tile) { tile.click(); return 'clicked-first-visible-profile'; }
-              }
-              return 'waiting-for-player';
+              let attempts = 0;
+              const timer = setInterval(() => {
+                attempts++;
+                const els = Array.from(document.querySelectorAll('button,[role="button"],a,[tabindex],img')).filter(visible);
+                const cont = els.find(e => /continue in (web )?browser|web browser/.test(norm(e)));
+                if (cont) { cont.click(); clearInterval(timer); return; }
+                const heading = (document.body && document.body.innerText || '').toLowerCase();
+                if (/who.?s watching|choose.*profile|select.*profile/.test(heading)) {
+                  const profile = document.querySelector('a[href*="profile"],[data-profile],.profile-card,.profile');
+                  const tile = (profile && visible(profile)) ? profile : els.find(e => e.tagName === 'IMG' && /profile|person/i.test((e.alt || '') + ' ' + (e.src || '')));
+                  if (tile) { (tile.closest('button,a,[role="button"],.profile-card,.profile') || tile).click(); return; }
+                }
+                if (attempts >= 45) clearInterval(timer);
+              }, 700);
+              return 'auto-continue-installed';
             })();
         """.trimIndent()
 
