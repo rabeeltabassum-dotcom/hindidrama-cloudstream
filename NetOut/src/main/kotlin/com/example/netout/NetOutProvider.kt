@@ -169,7 +169,7 @@ class NetOutProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        // NetOut inserts the VidOut player iframe with JavaScript. First let
+        // NetOut v8: discover the dynamic VidOut iframe before resolving its stream.\n        // NetOut inserts the VidOut player iframe with JavaScript. First let
         // WebView discover that iframe URL; the static HTML often has no src.
         val playerHosts = Regex("""(?i)(vidout\.pages\.dev|embed\.vidrift\.net)""")
         val manifestPattern = Regex("""(?i)(m3u8|master\.txt|playlist|manifest)""")
